@@ -1,12 +1,13 @@
 # Tychonic for Python
 
-Tychonic 0.2.0 is the Python release candidate for the Rust 0.10.1 kernels.
+Tychonic 0.2.1 is the Python release candidate for the Rust 0.10.1 kernels.
 The public API accepts NumPy columns, UTC epochs, and calibrated uncertainties.
 The extension performs propagation, fitting, filtering, smoothing, and acquisition planning in Rust.
 
 From a checkout with a Rust toolchain and CPython 3.11–3.14, build and install
 with `python -m pip install .`. The optional extras `.[polars]` and `.[tdm]`
-enable column export and CCSDS Doppler TDM generation. Set `SATKIT_DATA` to a
+enable column export and TDM generation for range rate, KSAT pointing angles,
+and differential Doppler. Set `SATKIT_DATA` to a
 provisioned Satkit data directory for offline numerical work.
 
 ```python

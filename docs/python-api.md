@@ -34,7 +34,8 @@ A station identifies an antenna by string ID and WGS84 geodetic latitude, longit
 ```text
 tc.ObservationBatch(*, samples, covariance, doppler_hz=None, phase_difference_rad=None,
                     differential_doppler_hz=None, azimuth_rad=None, elevation_rad=None,
-                    phase_baseline_enu_m=None, differential_baseline_enu_m=None)
+                    phase_baseline_enu_m=None, differential_baseline_enu_m=None,
+                    tdm_metadata=TdmBatchMetadata())
 ```
 
 Use one batch for simultaneous channels that share a `ContactSamples`. Each supplied measurement column has shape `(N,)` for `N` epochs. The covariance axes follow this order, skipping absent columns.
@@ -51,11 +52,12 @@ Supply at least one epoch and one channel. For `M` measurement components, `cova
 ### JobData
 
 ```text
-tc.JobData(spacecraft_id, spacecraft_name=None)
+tc.JobData(spacecraft_id, spacecraft_name=None, tdm_metadata=None)
 job.add_joint(batch) -> None
 job.add_doppler(samples, doppler_hz, *, sigma_hz) -> None
 job.add_phase_difference(samples, phase_rad, *, baseline_enu_m, sigma_rad) -> None
-job.add_differential_doppler(samples, differential_hz, *, baseline_enu_m, sigma_hz) -> None
+job.add_differential_doppler(samples, differential_hz, *, baseline_enu_m, sigma_hz,
+                            tdm_metadata=None) -> None
 ```
 
 Create one job per spacecraft UUID. `spacecraft_name` is an optional display name. Each `add_*` call appends to the job's initially empty `batches` list. Pass an `ObservationBatch` to `add_joint` to preserve joint uncertainty. The three scalar-channel helpers take a `ContactSamples`, a measurement vector in the units above, and a positive finite standard deviation, either a scalar or one per row. They square the sigma to build the covariance. For phase and differential Doppler, `baseline_enu_m` has the same meaning and shapes as the corresponding batch baseline.
@@ -81,7 +83,47 @@ job.add_doppler(samples, np.array([-910.0, -920.0]), sigma_hz=0.5)
 | Export method | Arguments and result |
 | --- | --- |
 | `job.to_polars()` | Returns a Polars DataFrame with a row per batch and epoch, including IDs, telemetry, measurements, baselines, and covariance. Install the `polars` extra. |
-| `job.export_to_ccsds_tdm(directory, *, originator, creation_epoch, spacecraft_participant, antenna_participants)` | Writes CCSDS TDM 2.0 KVN files under `directory` and returns a tuple of their paths. Supply the issuing organization, UTC creation time, spacecraft participant name, and a mapping from antenna ID to ground participant name. Each contact/antenna pair with Doppler produces one file of one-way range rates in km/s. An existing destination raises `FileExistsError`. Install the `tdm` extra. |
+| `job.to_ccsds_tdm(*, products=("range_rate", "angles", "fdoa"))` | Returns a dictionary of KVN strings keyed by `(contact_id: UUID, antenna_id: str, product: str)`. |
+| `job.export_to_ccsds_tdm(directory, *, products=("range_rate",), originator=None, creation_epoch=None, spacecraft_participant=None, antenna_participants=None)` | Writes the selected documents and returns a tuple of paths. Explicit metadata arguments override the stored fields for this call. An existing destination raises `FileExistsError`. |
+
+### Tracking Data Messages
+
+Install the `tdm` extra. Set `job.tdm_metadata` when preparing the job. Supply the issuing organization, UTC creation epoch, spacecraft participant name, and a mapping from local antenna IDs to TDM participant names. The optional `comments` sequence holds one header comment per entry. For a KSAT-issued product, use `originator="KSAT"`. Supply batch settings through `ObservationBatch.tdm_metadata` or the `add_differential_doppler` helper.
+
+This example uses the two-epoch `samples` above. The two strings share a contact and a primary receiver.
+
+```python
+job = tc.JobData(UUID(int=7), tdm_metadata=tc.TdmMetadata(
+    originator="KSAT", creation_epoch="2024-01-01T12:01:00Z",
+    spacecraft_participant="1999-001A",
+    antenna_participants={"antenna-1": "GS1", "antenna-2": "GS2"},
+))
+job.add_joint(tc.ObservationBatch(
+    samples=samples, doppler_hz=np.array([-910.0, -920.0]),
+    differential_doppler_hz=np.array([3.5, -2.0]),
+    differential_baseline_enu_m=np.array([59.0, 3.0, 0.2]),
+    covariance=np.eye(2),
+    tdm_metadata=tc.TdmBatchMetadata(
+        receive_band="S", second_antenna_id="antenna-2",
+        integration_interval_s=1.0, integration_ref="END",
+    ),
+))
+documents = job.to_ccsds_tdm()
+range_rate = documents[samples.contact_id, "antenna-1", "range_rate"]
+fdoa = documents[samples.contact_id, "antenna-1", "fdoa"]
+```
+
+The writer emits CCSDS TDM 2.0 Key-Value Notation with UTC epochs. Observations are chronological within each document. Equal epochs retain batch insertion order and row order. Each change in a product's segment metadata starts a new segment.
+
+| Product | Measurement and metadata convention |
+| --- | --- |
+| `range_rate` | One-way spacecraft-to-ground downlink. `PARTICIPANT_1` is the spacecraft and `PARTICIPANT_2` the receiver. `MODE = SEQUENTIAL`, `PATH = 1,2`. Each `DOPPLER_INSTANTANEOUS` value is `−299792.458 × doppler_hz / carrier_hz` km/s, positive for recession. Each batch supplies its own carrier. KSAT A1-M4 illustrates a different measurement, coherent two-way frequency tracking. |
+| `angles` | KSAT A2 antenna pointing. `PARTICIPANT_1` is the ground antenna and `PARTICIPANT_2` the spacecraft. Supply `receive_band` (`S`, `X`, or `Ka`) and `tracking_mode` (`PROGRAM`, `SCAN`, or `AUTO`) for each batch. The writer emits `ANGLE_TYPE = AZEL`, the KSAT `COMMENT TRACKING_MODE` metadata line, and paired `ANGLE_1` (azimuth east of north) and `ANGLE_2` (elevation) in degrees to six decimal places. |
+| `fdoa` | One-way differential Doppler follows CCSDS 503.0-B-2 §§3.3.2.5 and 3.5.2.8. Participants 1, 2, and 3 are the spacecraft, primary receiver, and second receiver. In `MODE = SINGLE_DIFF`, CCSDS defines the value as `PATH_2 − PATH_1`. Setting `PATH_1 = 1,3` and `PATH_2 = 1,2` makes the unindexed `RECEIVE_FREQ` exactly the supplied primary-minus-secondary frequency difference in Hz. Supply `second_antenna_id`, `receive_band`, a positive `integration_interval_s`, and `integration_ref` (`START`, `MIDDLE`, or `END`). The epoch is a receive time at that point in the integration interval. |
+
+The angle fixture reproduces the supplied KSAT A2 example. The supplied KSAT examples cover no FDOA product. The CCSDS sections above define that encoding. [KSAT A2 fixture](../python/tests/data/ksat_a2.tdm) · [CCSDS Tracking Data Message standard](https://ccsds.org/Pubs/503x0b2c1.pdf)
+
+Pass a single product name or a sequence to either export method. Products with no observations contribute no entry. Phase-only jobs yield an empty dictionary. Explicitly requesting `"phase_difference"` raises `NotImplementedError`. The directory writer defaults to range rate and keeps the 0.2.0 filename `<contact>_<escaped-antenna>.tdm`. Angle and FDOA filenames use the prefixes `angles_` and `fdoa_`.
 
 ## Initialize or publish an orbit
 

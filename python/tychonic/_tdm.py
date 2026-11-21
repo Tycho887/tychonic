@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 import pandas as pd
 
+from ._exports import _utc
+
 Scalar = str | int | float | Decimal | bool
 
 
@@ -28,17 +30,15 @@ class Header:
     """The TDM header preceding the first metadata segment."""
 
     version: str = "2.0"
-    creation_date: pd.Timestamp = field(
-        default_factory=lambda: pd.Timestamp.now(tz="UTC").floor("s")
+    creation_date: str = field(
+        default_factory=lambda: pd.Timestamp.now(tz="UTC").floor("s").isoformat()
     )
     originator: str = "UNKNOWN"
     comments: list[str] = field(default_factory=list)
     extensions: MutableMapping[str, Scalar] = field(default_factory=OrderedDict)
 
     def __post_init__(self) -> None:
-        self.creation_date = normalize_timestamp(
-            self.creation_date, assume_timezone="UTC"
-        )
+        self.creation_date = _creation_date(self.creation_date)
         self.extensions = OrderedDict(self.extensions)
 
 
@@ -47,14 +47,13 @@ class Observation:
     """A single timestamped TDM observation."""
 
     keyword: str
-    epoch: pd.Timestamp
+    epoch: str  # Canonical UTC label from the native clock, including leap seconds.
     value: Scalar
     raw_value: str | None = None
     commented: bool = False
 
     def __post_init__(self) -> None:
         self.keyword = self.keyword.upper()
-        self.epoch = normalize_timestamp(self.epoch, assume_timezone="UTC")
 
 
 @dataclass(slots=True)
@@ -87,19 +86,19 @@ class TDMValidationError(TDMError, ValueError):
         super().__init__(message or "TDM validation failed")
 
 
-def normalize_timestamp(
-    value: Any, *, assume_timezone: str | None = None
-) -> pd.Timestamp:
-    """Convert a timestamp-like value to a timezone-aware UTC Timestamp."""
-
+def _creation_date(value: Any) -> str:
+    """Accept UTC epoch labels and the timestamp-like inputs of the file API."""
+    if isinstance(value, str):
+        try:
+            return _utc(value)
+        except ValueError:
+            pass
     timestamp = pd.Timestamp(value)
     if not isinstance(timestamp, pd.Timestamp):
-        raise ValueError("timestamp cannot be NaT")
+        raise ValueError("creation_epoch cannot be NaT")
     if timestamp.tzinfo is None:
-        if assume_timezone is None:
-            raise ValueError("naive timestamps require assume_timezone")
-        timestamp = timestamp.tz_localize(assume_timezone)
-    return timestamp.tz_convert("UTC")
+        timestamp = timestamp.tz_localize("UTC")
+    return _utc(timestamp.isoformat())
 
 
 def validate_structure(document: TDM) -> list[ValidationIssue]:
@@ -189,19 +188,15 @@ def _segment_lines(segment, timestamp_precision):
     return lines
 
 
-def _format_epoch(timestamp: Any, precision: int | None) -> str:
-    value = normalize_timestamp(timestamp, assume_timezone="UTC").tz_localize(None)
-    base = value.strftime("%Y-%m-%dT%H:%M:%S")
-    fraction = value.microsecond * 1_000 + value.nanosecond
-    if precision is not None:
-        if not 0 <= precision <= 9:
-            raise ValueError("timestamp_precision must be between 0 and 9")
-        if precision == 0:
-            return base
-        return f"{base}.{fraction:09d}"[: len(base) + 1 + precision]
-    if fraction == 0:
-        return base
-    return f"{base}.{fraction:09d}".rstrip("0")
+def _format_epoch(epoch: str, precision: int | None) -> str:
+    seconds, _, fraction = epoch.partition(".")
+    if precision is None:
+        return epoch.rstrip("0").rstrip(".") if fraction else seconds
+    if not 0 <= precision <= 9:
+        raise ValueError("timestamp_precision must be between 0 and 9")
+    if precision == 0:
+        return seconds
+    return f"{seconds}.{fraction.ljust(precision, '0')[:precision]}"
 
 
 def _format_scalar(value: Any) -> str:

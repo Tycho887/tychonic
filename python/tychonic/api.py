@@ -183,6 +183,28 @@ class ContactSamples:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TdmMetadata:
+    """Document header and participant names shared by a job's TDM products."""
+
+    originator: str
+    creation_epoch: Epoch
+    spacecraft_participant: str
+    antenna_participants: Mapping[str, str]
+    comments: Sequence[str] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class TdmBatchMetadata:
+    """Receive band, pointing mode and FDOA acquisition settings for one batch."""
+
+    receive_band: str | None = None
+    tracking_mode: Literal["PROGRAM", "SCAN", "AUTO"] | None = None
+    second_antenna_id: str | None = None
+    integration_interval_s: float | None = None
+    integration_ref: Literal["START", "MIDDLE", "END"] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class ObservationBatch:
     """Each supplied observable has one value per epoch in samples.
 
@@ -204,6 +226,7 @@ class ObservationBatch:
     elevation_rad: FloatArray | None = None
     phase_baseline_enu_m: FloatArray | None = None
     differential_baseline_enu_m: FloatArray | None = None
+    tdm_metadata: TdmBatchMetadata = field(default_factory=TdmBatchMetadata)
 
     def __post_init__(self) -> None:
         rows = len(self.samples.epochs)
@@ -269,6 +292,7 @@ class JobData:
 
     spacecraft_id: UUID
     spacecraft_name: str | None = None
+    tdm_metadata: TdmMetadata | None = None
     batches: list[ObservationBatch] = field(default_factory=list, init=False)
 
     def add_joint(self, batch: ObservationBatch) -> None:
@@ -316,6 +340,7 @@ class JobData:
         *,
         baseline_enu_m: FloatArray,
         sigma_hz: float | FloatArray,
+        tdm_metadata: TdmBatchMetadata | None = None,
     ) -> None:
         """Add frequency at antenna 1 minus frequency at antenna 2."""
         self.add_joint(
@@ -323,6 +348,7 @@ class JobData:
                 samples=samples,
                 differential_doppler_hz=differential_hz,
                 differential_baseline_enu_m=baseline_enu_m,
+                tdm_metadata=tdm_metadata or TdmBatchMetadata(),
                 covariance=_variance(sigma_hz),
             )
         )
@@ -334,29 +360,42 @@ class JobData:
         """
         return _exports.to_polars(self)
 
+    def to_ccsds_tdm(
+        self, *, products: str | Sequence[str] = ("range_rate", "angles", "fdoa")
+    ) -> dict[tuple[UUID, str, str], str]:
+        """Return KVN by (contact UUID, primary antenna ID, product)."""
+        from ._tdm_export import render
+
+        return render(self, self.tdm_metadata, products)
+
     def export_to_ccsds_tdm(
         self,
         directory: Path,
         *,
-        originator: str,
-        creation_epoch: Epoch,
-        spacecraft_participant: str,
-        antenna_participants: Mapping[str, str],
+        originator: str | None = None,
+        creation_epoch: Epoch | None = None,
+        spacecraft_participant: str | None = None,
+        antenna_participants: Mapping[str, str] | None = None,
+        products: str | Sequence[str] = ("range_rate",),
     ) -> tuple[Path, ...]:
-        """Write Doppler TDM 2.0 KVN files, grouped by contact and antenna.
+        """Write selected TDM products. Explicit header fields override job metadata."""
+        from ._tdm_export import render, write_files
 
-        Map antenna_id to its CCSDS participant. Use each batch's carrier to
-        convert signed Hz to DOPPLER_INSTANTANEOUS in km/s. Return written paths.
-        Values use the single-pass downlink range-rate convention.
-        """
-        return _exports.write_tdm(
-            self,
-            directory,
-            originator,
-            creation_epoch,
-            spacecraft_participant,
-            antenna_participants,
+        fields = dict(
+            originator=originator,
+            creation_epoch=creation_epoch,
+            spacecraft_participant=spacecraft_participant,
+            antenna_participants=antenna_participants,
         )
+        overrides = {key: value for key, value in fields.items() if value is not None}
+        metadata = self.tdm_metadata
+        if overrides:
+            metadata = (
+                TdmMetadata(**overrides)
+                if metadata is None
+                else replace(metadata, **overrides)
+            )
+        return write_files(directory, render(self, metadata, products))
 
 
 def _batch(batch):
@@ -1144,6 +1183,8 @@ __all__ = [
     "GroundStation",
     "ContactSamples",
     "ObservationBatch",
+    "TdmMetadata",
+    "TdmBatchMetadata",
     "JobData",
     "ForceModel",
     "GaussianPrior",

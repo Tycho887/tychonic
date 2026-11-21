@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
-from collections import defaultdict
 from datetime import UTC, datetime
-from pathlib import Path
-from urllib.parse import quote
 
 import numpy as np
 
@@ -54,67 +49,13 @@ def to_polars(job):
 
 
 def _metadata(value):
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or len(value.splitlines()) != 1
-        or "\n" in value
-        or "\r" in value
-    ):
+    if not isinstance(value, str) or not value.strip() or value.splitlines() != [value]:
         raise ValueError("CCSDS metadata requires nonempty single-line text")
     return value
 
 
 def _utc(value):
     return _native.roundtrip_time(value).removesuffix("Z")
-
-
-def _tdm_text(originator, creation_epoch, metadata, observations):
-    from ._tdm import TDM, Header, Observation, Segment, dumps
-
-    rows = []
-    for epoch, value in sorted(observations):
-        if not np.isfinite(value):
-            raise ValueError("Doppler must be finite")
-        rows.append(Observation("DOPPLER_INSTANTANEOUS", epoch, value))
-    segment = Segment({k: _metadata(v) for k, v in metadata.items()}, rows)
-    header = Header(originator=_metadata(originator), creation_date=creation_epoch)
-    return dumps(TDM(header, [segment]), timestamp_precision=6)
-
-
-def write_tdm(job, directory, originator, creation_epoch, spacecraft, participants):
-    groups = defaultdict(list)
-    for b in job.batches:
-        if b.doppler_hz is None:
-            continue
-        s = b.samples
-        km_s = -299792.458 * np.asarray(b.doppler_hz) / s.carrier_hz
-        groups[s.contact_id, s.station.antenna_id].extend(
-            zip(map(_utc, s.epochs), km_s.tolist(), strict=True)
-        )
-    texts = {}
-    for (contact, antenna), observations in groups.items():
-        path = Path(directory) / f"{contact}_{quote(antenna, safe='')}.tdm"
-        meta = {
-            "TIME_SYSTEM": "UTC",
-            "PARTICIPANT_1": spacecraft,
-            "PARTICIPANT_2": participants[antenna],
-            "MODE": "SEQUENTIAL",
-            "PATH": "1,2",
-        }
-        texts[path] = _tdm_text(originator, creation_epoch, meta, observations)
-    for path in texts:
-        if path.exists():
-            raise FileExistsError(path)
-    for path, content in texts.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent, mode="w", encoding="utf-8"
-        ) as temp:
-            temp.write(content)
-            temp.flush()
-            os.link(temp.name, path)
-    return tuple(texts)
 
 
 def oem(estimate, epochs, forces, name, object_id, originator):

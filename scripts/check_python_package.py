@@ -28,6 +28,7 @@ def contents(path):
         "python/src/lib.rs",
         "python/tychonic/api.py",
         "python/tests/data/two_contacts.json",
+        "python/tests/data/ksat_a2.tdm",
         "pyproject.toml",
     }
     return names, required, True

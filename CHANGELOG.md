@@ -1,5 +1,9 @@
 # Changelog
 
+## Python 0.2.1
+
+- Export one-way range rate, KSAT A2 pointing angles, and CCSDS differential Doppler as separate KVN strings from `JobData.to_ccsds_tdm()`. The directory writer accepts the same product selection and defaults to range rate. [TDM conventions](docs/python-api.md#tracking-data-messages)
+
 ## 0.10.1 (release candidate)
 
 - Constrained fitting is included in `tychonic`. Remove the `tychonic-constrained` dependency and change Rust imports from `tychonic_constrained::` to `tychonic::optim::constrained::`. The fitting function and its arguments are unchanged.

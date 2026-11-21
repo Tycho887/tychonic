@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tychonic"
-version = "0.2.0"
+version = "0.2.1"
 description = "Orbit determination, sensor fusion, and satellite acquisition backed by Rust"
 readme = "python/README.md"
 requires-python = ">=3.11,<3.15"
@@ -38,6 +38,7 @@ locked = true
 include = [
     { path = "python/tests/*.py", format = "sdist" },
     { path = "python/tests/data/*.json", format = "sdist" },
+    { path = "python/tests/data/*.tdm", format = "sdist" },
     { path = "python/examples/*.py", format = "sdist" },
     { path = "python/examples/*.rs", format = "sdist" },
     { path = "docs/python*.md", format = "sdist" },
