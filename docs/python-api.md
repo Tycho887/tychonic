@@ -4,9 +4,9 @@ Use `import tychonic as tc` for the names below. Methods are shown on an instanc
 
 | Task | Look up |
 | --- | --- |
-| [Prepare observations](#prepare-observations) | `GroundStation`, `ContactSamples`, `ObservationBatch`, `JobData`, Polars and TDM exports |
+| [Prepare observations](#prepare-observations) | `GroundStation`, `ContactSamples`, `ObservationBatch`, `TrackingData`, Polars and TDM exports |
 | [Initialize or publish an orbit](#initialize-or-publish-an-orbit) | `ForceModel`, `GaussianPrior`, `TleAgeUncertainty`, `TleInitialization`, `StateEstimate`, `OrbitalMarginal`, `TleCorrection` |
-| [Fit observations](#fit-observations) | `ODProblem`, `OptimizerProfile`, `CalibratedLM`, `ContactBiasFit`, `PassiveRFFit`, `ConstrainedFit`, `FitResult` |
+| [Fit observations](#fit-observations) | `fit_tle_correction`, `ODProblem`, `OptimizerProfile`, `CalibratedLM`, `ContactBiasFit`, `PassiveRFFit`, `ConstrainedFit`, `FitResult` |
 | [Update a spacecraft catalogue](#update-a-spacecraft-catalogue) | `EnsembleFilter`, `OrbitEKFCatalogue`, `TleEpochUKFCatalogue`, `OrbitProcessNoise`, `TleProcessNoise` |
 | [Read updates and resume processing](#read-updates-and-resume-processing) | `ReadingRef`, `FilterUpdate`, `FilterCheckpoint`, `SmoothedStep` |
 | [Plan an acquisition](#plan-an-acquisition) | `SatFinder`, `OrbitUncertainty`, `AcquisitionReceiver`, `SearchSetup`, `SearchAction`, `SearchPlan`, `SearchState` |
@@ -49,10 +49,12 @@ Use one batch for simultaneous channels that share a `ContactSamples`. Each supp
 
 Supply at least one epoch and one channel. For `M` measurement components, `covariance` is the absolute measurement covariance in the corresponding units, shape `(M, M)` for all rows or `(N, M, M)` for individual rows. Each interferometric channel requires its own baseline argument. Both use antenna 1 minus antenna 2 in antenna 1's local east, north, up (ENU) coordinates in metres, shape `(3,)` or `(N, 3)`.
 
-### JobData
+### TrackingData
+
+`JobData` remains an alias for `TrackingData`. Existing jobs can be passed directly to all tracking workflows.
 
 ```text
-tc.JobData(spacecraft_id, spacecraft_name=None, tdm_metadata=None)
+tc.TrackingData(spacecraft_id, spacecraft_name=None, tdm_metadata=None)
 job.add_joint(batch) -> None
 job.add_doppler(samples, doppler_hz, *, sigma_hz) -> None
 job.add_phase_difference(samples, phase_rad, *, baseline_enu_m, sigma_rad) -> None
@@ -76,7 +78,7 @@ samples = tc.ContactSamples(
     ["2024-01-01T12:00:00Z", "2024-01-01T12:00:10Z"],
     carrier_hz=2.23e9, observation_ids=["read-1", "read-2"],
 )
-job = tc.JobData(UUID(int=7))
+job = tc.TrackingData(UUID(int=7))
 job.add_doppler(samples, np.array([-910.0, -920.0]), sigma_hz=0.5)
 ```
 
@@ -93,7 +95,7 @@ Install the `tdm` extra. Set `job.tdm_metadata` when preparing the job. Supply t
 This example uses the two-epoch `samples` above. The two strings share a contact and a primary receiver.
 
 ```python
-job = tc.JobData(UUID(int=7), tdm_metadata=tc.TdmMetadata(
+job = tc.TrackingData(UUID(int=7), tdm_metadata=tc.TdmMetadata(
     originator="KSAT", creation_epoch="2024-01-01T12:01:00Z",
     spacecraft_participant="1999-001A",
     antenna_participants={"antenna-1": "GS1", "antenna-2": "GS2"},
@@ -173,12 +175,24 @@ Use `from_tle` with two TLE lines, evaluation epoch `at`, and a `TleAgeUncertain
 ### TleCorrection
 
 ```text
-tc.TleCorrection(reference_tle, epoch, *, epoch_offset_s, doppler_bias_hz, covariance)
-correction.to_tle() -> TLE
-correction.to_omm() -> OMM
+tc.TleCorrection(reference_tle, epoch, *, epoch_offset_s, doppler_bias_hz, covariance,
+                 epoch_offset_rate_s_s=None)
+tc.fit_tle_correction(data, *, reference_tle, epoch) -> TleCorrection
+correction.to_tle(*, at=None) -> TLE
+correction.to_omm(*, at=None) -> OMM
 ```
 
-The TLE catalogue uses this two-state estimate at observation time `epoch`. A positive `epoch_offset_s` moves the element epoch later. `doppler_bias_hz` is the additive receiver bias. Supply the 2×2 covariance in offset/bias order. Both export methods shift the epoch of `reference_tle` and retain its other mean elements. Use `to_tle()` for two text lines or `to_omm()` for a mapping with the internal epoch precision. The receiver bias stays on the correction object.
+For a batch correction, supply simultaneous absolute Doppler, azimuth and elevation in each row of a `TrackingData`. Each batch supplies its own carrier and full measurement covariance. The fit starts at zero and estimates one receiver bias across the dataset.
+
+```python
+correction = tc.fit_tle_correction(tracking, reference_tle=tle, epoch=t0)
+offset, rate = correction.epoch_offset_s, correction.epoch_offset_rate_s_s
+tle_at_handoff = correction.to_tle(at=handoff_epoch)
+```
+
+At reading time `t`, the offset is `offset + rate * (t - t0)`, with time measured in seconds. A positive offset shifts the original TLE epoch later. SGP4 velocity, station geometry and pointing all refer to the actual reading time. The receiver bias adds to predicted Doppler in Hz. The fitted covariance uses the axes in `correction.covariance_order` (seconds, seconds per second, Hz). It comes from the full whitened measurement Jacobian. A batch with insufficient independent information raises `RankDeficientError`.
+
+The two-state UKF uses a constant offset and receiver bias, with a 2×2 covariance in that order. It accepts two-state seeds. Both kinds of corrections export by shifting the reference TLE's element epoch and retaining its mean elements. The default export evaluates the offset at `correction.epoch`. Supply `at=` to evaluate it for a different handoff time. The offset rate, receiver bias and covariance stay on the correction object.
 
 ## Fit observations
 
@@ -189,7 +203,7 @@ tc.ODProblem(data, *, initial_guess, force_model, profile, weighted_prior=None)
 problem.solve(*, output_epoch=None) -> FitResult
 ```
 
-Pass a spacecraft's `JobData`, a starting `StateEstimate`, a `ForceModel`, and one of the four profiles below. The optimizer starts at `initial_guess`. Only `weighted_prior` contributes independent Gaussian information. Supply it at the guess epoch, with positive-definite covariance over the exact fitted orbit axes (including drag when fitted). When reprocessing data already represented in a seed, pass the seed as the initial guess alone.
+Pass a spacecraft's `TrackingData`, a starting `StateEstimate`, a `ForceModel`, and one of the four profiles below. The optimizer starts at `initial_guess`. Only `weighted_prior` contributes independent Gaussian information. Supply it at the guess epoch, with positive-definite covariance over the exact fitted orbit axes (including drag when fitted). When reprocessing data already represented in a seed, pass the seed as the initial guess alone.
 
 `solve` returns the estimate at `output_epoch` (UTC, default `initial_guess.epoch`), deterministically propagating the fitted covariance and cross terms when available. The latest contributing observation time is recorded separately.
 
@@ -256,7 +270,7 @@ Use the factories on the abstract `EnsembleFilter` to create an empty catalogue.
 | --- | --- |
 | `catalogue.add_spacecraft(spacecraft_id, initial)` | Register a new UUID with its seed. The concrete catalogues below specify the seed type and EKF-specific keywords. |
 | `catalogue.drop_spacecraft(spacecraft_id)` | Remove the entry for this UUID. Returns `None`. |
-| `catalogue.update(data)` | Apply one `JobData` to its spacecraft in stable epoch order and return a tuple of `FilterUpdate` records. Streamed rows require observation IDs. A rejected row retains its prediction. On a numerical row failure, earlier committed rows remain applied and the exception exposes `last_processed_reading`. |
+| `catalogue.update(data)` | Apply one `TrackingData` to its spacecraft in stable epoch order and return a tuple of `FilterUpdate` records. Streamed rows require observation IDs. A rejected row retains its prediction. On a numerical row failure, earlier committed rows remain applied and the exception exposes `last_processed_reading`. |
 | `catalogue.predict_to(epoch, *, ids=None)` | Advance the selected sequence of UUIDs, or every spacecraft by default, to the supplied UTC epoch. Returns `None`. |
 | `catalogue.get_state(spacecraft_id)` | Return an independent current snapshot for this UUID, a `StateEstimate` for the EKF or `TleCorrection` for the UKF. |
 | `catalogue.checkpoint(spacecraft_id)` | Return a `FilterCheckpoint` for this UUID including reading cursors and any retained history. |

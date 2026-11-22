@@ -78,6 +78,8 @@ def add_orbit(cat, key, initial, prior, evidence):
 
 
 def add_tle(cat, key, initial):
+    if initial.epoch_offset_rate_s_s is not None:
+        raise ValueError("the two-state TLE UKF cannot seed an epoch offset rate")
     _validate(cat)
     caps = np.array([cat.noise.max_offset_sigma_s, cat.noise.max_bias_sigma_hz])
     if (caps <= 0).any() or (np.diag(initial.covariance) > caps**2).any():

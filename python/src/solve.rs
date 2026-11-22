@@ -15,7 +15,7 @@ pub(crate) fn rows(m: &DynMatrix<f64>) -> Rows {
         .collect()
 }
 
-fn covariance_error(error: CovarianceFitError) -> PyErr {
+pub(crate) fn covariance_error(error: CovarianceFitError) -> PyErr {
     match error {
         CovarianceFitError::Fit(e) => fit_error(e),
         CovarianceFitError::Covariance(optim::CovarianceError::RankDeficient {

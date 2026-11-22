@@ -30,6 +30,8 @@ fn register_types(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(tca::fit_tle_correction, module)?)?;
+    module.add_function(wrap_pyfunction!(tca::shifted_elements, module)?)?;
     module.add_function(wrap_pyfunction!(mpc::particles, module)?)?;
     module.add_function(wrap_pyfunction!(profiles::contacts, module)?)?;
     module.add_function(wrap_pyfunction!(profiles::passive, module)?)?;

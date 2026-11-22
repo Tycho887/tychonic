@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a batch SGP4 fit for TLE epoch offset, offset rate, and Doppler bias from joint Doppler and pointing observations. Python callers can use `fit_tle_correction()` with `TrackingData` (also available as `JobData`) and export the correction at a handoff time. [Python API](docs/python-api.md#tlecorrection)
+
 ## Python 0.2.1
 
 - Export one-way range rate, KSAT A2 pointing angles, and CCSDS differential Doppler as separate KVN strings from `JobData.to_ccsds_tdm()`. The directory writer accepts the same product selection and defaults to range rate. [TDM conventions](docs/python-api.md#tracking-data-messages)

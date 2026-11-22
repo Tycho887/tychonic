@@ -417,3 +417,97 @@ def test_rf_fit_and_propagated_output():
     np.testing.assert_array_equal(
         result.estimate.covariance, result.rf_covariance[:6, :6]
     )
+
+
+def test_batch_tle_correction(reference):
+    data = reference["tca"]
+    tle = tuple(data["tle"].strip().splitlines()[-2:])
+    readings = data["readings"]
+    carrier = 2.23e9
+    rr, az, el = np.array([r["values"] for r in readings]).T
+    samples = tc.ContactSamples(
+        KEY,
+        tc.GroundStation("gs", 40, -75, 100),
+        [r["time"] for r in readings],
+        carrier_hz=carrier,
+    )
+    batch = tc.ObservationBatch(
+        samples=samples,
+        doppler_hz=-rr * carrier / 299792458.0,
+        azimuth_rad=az,
+        elevation_rad=el,
+        covariance=np.diag([4.0, 1e-4, 4e-4]),
+    )
+    tracking = tc.TrackingData(KEY)
+    assert tc.TrackingData is tc.JobData
+    tracking.add_joint(batch)
+    fit = tc.fit_tle_correction(tracking, reference_tle=tle, epoch=data["start"])
+    assert fit.covariance_order == (
+        "epoch_offset_s",
+        "epoch_offset_rate_s_s",
+        "doppler_bias_hz",
+    )
+    np.linalg.cholesky(fit.covariance)
+    assert fit.epoch_offset_s == pytest.approx(5.0, abs=1e-4)
+    assert fit.epoch_offset_rate_s_s == pytest.approx(0.0, abs=1e-6)
+    assert fit.doppler_bias_hz == pytest.approx(-17 * carrier / 299792458, abs=1e-3)
+
+    # Near a noisy minimum, changing the offset by less than one microsecond
+    # can produce exactly the same SGP4 predictions.
+    rng = np.random.default_rng(1)
+    noise = rng.normal(size=(len(readings), 3)) * [2.0, 0.01, 0.02]
+    noisy = tc.TrackingData(KEY)
+    noisy.add_joint(
+        replace(
+            batch,
+            doppler_hz=batch.doppler_hz + noise[:, 0],
+            azimuth_rad=az + noise[:, 1],
+            elevation_rad=el + noise[:, 2],
+        )
+    )
+    measured = tc.fit_tle_correction(noisy, reference_tle=tle, epoch=fit.epoch)
+    delta = np.array(
+        [getattr(measured, k) - getattr(fit, k) for k in fit.covariance_order]
+    )
+    assert delta @ np.linalg.solve(measured.covariance, delta) < 20
+    last_epoch = readings[-1]["time"]
+    later_fit = tc.fit_tle_correction(noisy, reference_tle=tle, epoch=last_epoch)
+    assert later_fit.to_tle() == measured.to_tle(at=last_epoch)
+    assert later_fit.to_omm()["EPOCH"] == measured.to_omm(at=last_epoch)["EPOCH"]
+
+    # Compare the local export against the established two-state UKF exporter.
+    changing = replace(fit, epoch_offset_rate_s_s=0.02)
+    after = readings[-1]["time"]
+    local = tc.TleCorrection(
+        tle,
+        after,
+        epoch_offset_s=fit.epoch_offset_s + 70 * 0.02,
+        doppler_bias_hz=fit.doppler_bias_hz,
+        covariance=np.eye(2),
+    )
+    assert changing.to_tle(at=after) == local.to_tle()
+    assert changing.to_omm(at=after)["EPOCH"] == local.to_omm()["EPOCH"]
+    assert changing.to_tle() != changing.to_tle(at=after)
+    ukf = tc.EnsembleFilter.tle_epoch_ukf(
+        noise=tc.TleProcessNoise(
+            offset_psd_s2_s=0,
+            bias_psd_hz2_s=0,
+            max_offset_sigma_s=60,
+            max_bias_sigma_hz=200,
+        )
+    )
+    with pytest.raises(ValueError, match="two-state TLE UKF"):
+        ukf.add_spacecraft(KEY, fit)
+
+    partial = tc.TrackingData(KEY)
+    partial.add_doppler(samples, batch.doppler_hz, sigma_hz=2.0)
+    with pytest.raises(ValueError, match="simultaneous Doppler"):
+        tc.fit_tle_correction(partial, reference_tle=tle, epoch=after)
+
+    repeated = tc.TrackingData(KEY)
+    repeated.add_joint(
+        replace(batch, samples=replace(samples, epochs=[data["start"]] * len(readings)))
+    )
+    with pytest.raises(tc.RankDeficientError) as error:
+        tc.fit_tle_correction(repeated, reference_tle=tle, epoch=after)
+    assert (error.value.rank, error.value.parameters) == (2, 3)

@@ -6,7 +6,7 @@ POSIX seconds via ContactSamples.from_unix_seconds. Doppler is the shift in Hz
 for azimuth. Numerical fits, propagation and filter updates use the native extension.
 
 Fit historical contacts, then maintain one EKF per spacecraft. Here history
-and next_contact are JobData instances. The TLE covariance model is recorded
+and next_contact are TrackingData instances. The TLE covariance model is recorded
 on the seed. For replay, use the seed only as the optimizer's starting guess.
 
     forces = ForceModel()
@@ -277,7 +277,7 @@ def _variance(sigma: float | FloatArray) -> FloatArray:
 
 
 @dataclass
-class JobData:
+class TrackingData:
     """One spacecraft's raw observations. Each batch has its own schedule.
 
     For example, append simultaneous Doppler and pointing with their joint noise.
@@ -285,7 +285,7 @@ class JobData:
         samples = ContactSamples.from_unix_seconds(contact_id, station, epoch_unix_s,
                                                    carrier_hz=2.2e9,
                                                    observation_ids=observation_ids)
-        job = JobData(spacecraft_id)
+        job = TrackingData(spacecraft_id)
         job.add_joint(ObservationBatch(samples=samples, doppler_hz=doppler,
                       azimuth_rad=az, elevation_rad=el, covariance=covariance))
     """
@@ -396,6 +396,9 @@ class JobData:
                 else replace(metadata, **overrides)
             )
         return write_files(directory, render(self, metadata, products))
+
+
+JobData = TrackingData
 
 
 def _batch(batch):
@@ -653,7 +656,7 @@ class StateEstimate:
 
 @dataclass(frozen=True)
 class TleCorrection:
-    """Estimate at the observation epoch. Covariance axes are offset (s), bias (Hz)."""
+    """TLE epoch correction and receiver bias at a reference UTC epoch."""
 
     reference_tle: TLE
     epoch: Epoch
@@ -661,9 +664,18 @@ class TleCorrection:
     epoch_offset_s: float
     doppler_bias_hz: float
     covariance: FloatArray
+    epoch_offset_rate_s_s: float | None = None
+
+    @property
+    def covariance_order(self) -> tuple[str, ...]:
+        axes: tuple[str, ...] = ("epoch_offset_s",)
+        if self.epoch_offset_rate_s_s is not None:
+            axes += ("epoch_offset_rate_s_s",)
+        return (*axes, "doppler_bias_hz")
 
     def __post_init__(self) -> None:
-        _check_shape("covariance", self.covariance, (2, 2))
+        size = len(self.covariance_order)
+        _check_shape("covariance", self.covariance, (size, size))
 
     def _filter(self):
         return _native.NativeTcaUKF(
@@ -674,13 +686,49 @@ class TleCorrection:
             True,
         )
 
-    def to_tle(self) -> TLE:
-        """Shift the reference TLE epoch by epoch_offset_s, retaining mean elements."""
-        return tuple(self._filter().corrected_elements()[0])
+    def _elements(self, at):
+        if self.epoch_offset_rate_s_s is None:
+            return self._filter().corrected_elements()
+        elapsed = 0.0 if at is None else _native.elapsed(self.epoch, at)
+        offset = self.epoch_offset_s + self.epoch_offset_rate_s_s * elapsed
+        return _native.shifted_elements("\n".join(self.reference_tle), offset)
 
-    def to_omm(self) -> OMM:
-        """Return corrected mean elements at the precision of the internal epoch."""
-        return json.loads(self._filter().corrected_elements()[1])
+    def to_tle(self, *, at: Epoch | None = None) -> TLE:
+        """Export the locally shifted TLE at the requested time (default: epoch)."""
+        return tuple(self._elements(at)[0])
+
+    def to_omm(self, *, at: Epoch | None = None) -> OMM:
+        """Export locally shifted mean elements at the internal epoch precision."""
+        return json.loads(self._elements(at)[1])
+
+
+def fit_tle_correction(
+    data: TrackingData, *, reference_tle: TLE, epoch: Epoch
+) -> TleCorrection:
+    """Fit SGP4 epoch offset (s), rate (s/s), and additive Doppler bias (Hz).
+
+    Every row supplies simultaneous Doppler, azimuth and elevation with their
+    full covariance. The fitted offset and covariance refer to the given epoch.
+    """
+    batches = [_batch(batch) for batch in data.batches]
+    try:
+        state, covariance = _native.fit_tle_correction(
+            batches, "\n".join(reference_tle), epoch
+        )
+    except _native.RankFailure as error:
+        raise RankDeficientError(*error.args) from error
+    except _native.CovarianceFailure as error:
+        raise CovarianceError(str(error)) from error
+    except _native.SolverError as error:
+        raise FitError(str(error)) from error
+    return TleCorrection(
+        reference_tle,
+        epoch,
+        epoch_offset_s=state[0],
+        epoch_offset_rate_s_s=state[1],
+        doppler_bias_hz=state[2],
+        covariance=np.array(covariance),
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -772,7 +820,7 @@ class ODProblem:
     full covariance through a Cholesky-whitened prior residual.
     """
 
-    data: JobData
+    data: TrackingData
     _: KW_ONLY
     initial_guess: StateEstimate
     force_model: ForceModel
@@ -907,7 +955,7 @@ class SmoothedStep:
 
 
 class EnsembleFilter(ABC, Generic[Estimate]):
-    """Independent spacecraft filters keyed by the same UUID used by JobData."""
+    """Independent spacecraft filters keyed by the same UUID used by TrackingData."""
 
     @staticmethod
     def ekf(
@@ -940,7 +988,7 @@ class EnsembleFilter(ABC, Generic[Estimate]):
         """Remove this object's estimate from the catalogue."""
         _catalogue.drop(self, spacecraft_id)
 
-    def update(self, data: JobData) -> tuple[FilterUpdate, ...]:
+    def update(self, data: TrackingData) -> tuple[FilterUpdate, ...]:
         """Update only data.spacecraft_id, stably ordered by observation epoch.
 
         Gate is a normalized innovation squared threshold. A gated row retains
@@ -1185,6 +1233,7 @@ __all__ = [
     "ObservationBatch",
     "TdmMetadata",
     "TdmBatchMetadata",
+    "TrackingData",
     "JobData",
     "ForceModel",
     "GaussianPrior",
@@ -1196,6 +1245,7 @@ __all__ = [
     "OrbitalMarginal",
     "StateEstimate",
     "TleCorrection",
+    "fit_tle_correction",
     "OptimizerProfile",
     "CalibratedLM",
     "ContactBiasFit",

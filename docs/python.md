@@ -7,7 +7,7 @@
 
 ## Preparing observations
 
-Create one `JobData` per spacecraft UUID. Group simultaneous columns by contact,
+Create one `TrackingData` per spacecraft UUID. Group simultaneous columns by contact,
 antenna, carrier and available observables. `ContactSamples.from_unix_seconds`
 accepts numeric UTC POSIX seconds and preserves a numeric column for native
 ingestion. Text inputs use UTC RFC 3339 at microsecond resolution. POSIX omits
@@ -74,7 +74,7 @@ outcomes linked to each epoch. Disabling history keeps one forward record per ob
 `to_oem` samples the Cartesian arc in GCRF and writes km and km/s.
 `to_tle` and `to_omm` fit SGP4 mean elements over a user-selected arc spanning
 the estimate epoch. The fit can fail to converge on a short or weakly informative
-arc. Use `JobData.to_ccsds_tdm()` for range rate, KSAT pointing angles, and differential
+arc. Use `TrackingData.to_ccsds_tdm()` for range rate, KSAT pointing angles, and differential
 Doppler as separate KVN strings. Use `export_to_ccsds_tdm` to write selected
 products to disk and `to_polars()` for a table retaining telemetry and joint
 covariances. [TDM metadata and conventions](python-api.md#tracking-data-messages)

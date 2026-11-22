@@ -461,3 +461,65 @@ fn failed_sigma_point_sgp4_propagation_rolls_back_prediction() {
     assert!(matches!(result, Err(KernelError::Tle(_))), "{result:?}");
     assert_eq!(snapshot(&filter), saved);
 }
+
+#[test]
+fn batch_recovers_linear_epoch_shift_across_north() {
+    use tychonic::optim::tle_correction::{TleFitReading, fit_tle_correction};
+    let tle = prior();
+    let center = tle.epoch + Duration::from_seconds(600.0);
+    let station = station_near(&tle, center, -2.5);
+    let noise_root = M3::new([[2.0, 0.0, 0.0], [0.001, 0.01, 0.0], [0.002, 0.003, 0.01]]);
+    let covariance = noise_root * noise_root.transpose();
+    let mut readings = Vec::new();
+    let mut information = M3::zeros();
+    let mut azimuths = Vec::new();
+    for i in -10..=10 {
+        let dt = f64::from(i) * 15.0;
+        let time = center + Duration::from_seconds(dt);
+        let offset = -4.0 + 0.015 * dt;
+        let carrier = if i < 0 { 2.2e9 } else { 2.3e9 };
+        let observed = |shift| {
+            let m = measurement(&corrected(&tle, shift), time, station, 0.0);
+            V3::from_array([
+                -m.range_rate * carrier / SPEED_OF_LIGHT + 8.0,
+                m.azimuth.rem_euclid(std::f64::consts::TAU),
+                m.elevation,
+            ])
+        };
+        let values = observed(offset);
+        azimuths.push(values[1]);
+        let g = PreparedGeometry::new(&[time], &[station]).unwrap();
+        readings.push(
+            TleFitReading::new(time, *g.row(0).unwrap(), carrier, values, &covariance).unwrap(),
+        );
+        let mut slope = observed(offset + 0.05) - observed(offset - 0.05);
+        slope[1] = wrap_pi(slope[1]);
+        slope /= 0.1;
+        let h = M3::from_fn(|r, c| [slope[r], slope[r] * dt, f64::from(r == 0)][c]);
+        information += h.transpose() * covariance.cholesky().unwrap().solve_matrix(&h);
+    }
+    assert!(
+        azimuths
+            .windows(2)
+            .any(|a| (a[1] - a[0]).abs() > std::f64::consts::PI)
+    );
+    let (state, p) = fit_tle_correction(&tle, center, &readings).unwrap();
+    assert!((state[0] + 4.0).abs() < 1e-5, "{state:?}");
+    assert!((state[1] - 0.015).abs() < 1e-7);
+    assert!((state[2] - 8.0).abs() < 1e-3);
+    let expected = information.cholesky().unwrap().solve_matrix(&M3::eye());
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!(
+                (p[(i, j)] - expected[(i, j)]).abs()
+                    < 0.001 * (expected[(i, i)] * expected[(j, j)]).sqrt()
+            );
+        }
+    }
+    let (later, later_covariance) =
+        fit_tle_correction(&tle, center + Duration::from_seconds(100.0), &readings).unwrap();
+    let mut shift = M3::eye();
+    shift[(0, 1)] = 100.0;
+    assert!((later - shift * state).norm() < 1e-10);
+    assert!((later_covariance - shift * p * shift.transpose()).norm_inf() < 1e-10);
+}

@@ -174,3 +174,42 @@ fn bounded_noise(
         }
     }))
 }
+
+/// Export a local epoch correction without rounding through a serialized TLE.
+#[pyfunction]
+pub fn shifted_elements(prior: &str, offset: f64) -> PyResult<([String; 2], String)> {
+    let corrected = tychonic::estimate::shifted_tle(&tle(prior)?, offset).map_err(kernel_error)?;
+    crate::solve::elements(&corrected)
+}
+
+#[pyfunction]
+pub fn fit_tle_correction(
+    py: Python<'_>,
+    batches: Vec<PyRef<'_, crate::measurement::NativeBatch>>,
+    prior: &str,
+    epoch: &str,
+) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
+    use tychonic::optim::tle_correction::{self, TleFitReading};
+    let prior = tle(prior)?;
+    let epoch = instant(epoch)?;
+    let batches: Vec<_> = batches.iter().map(|batch| &**batch).collect();
+    py.detach(|| {
+        let mut readings = Vec::new();
+        for batch in batches {
+            let carrier = batch.tca_carrier()?;
+            for (row, station) in batch.inner.geometry().iter_rows().enumerate() {
+                let obs = batch
+                    .inner
+                    .joint_observation::<3>(row)
+                    .map_err(kernel_error)?;
+                readings.push(
+                    TleFitReading::new(obs.time, *station, carrier, obs.value, &obs.covariance)
+                        .map_err(kernel_error)?,
+                );
+            }
+        }
+        let (state, covariance) = tle_correction::fit_tle_correction(&prior, epoch, &readings)
+            .map_err(crate::solve::covariance_error)?;
+        Ok((state.as_slice().to_vec(), matrix_rows(&covariance)))
+    })
+}

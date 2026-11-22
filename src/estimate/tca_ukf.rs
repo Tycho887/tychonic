@@ -217,8 +217,13 @@ impl TcaUkf {
         let sigmas = sigma_points(&candidate.state, &candidate.covariance)?;
         let mut predictions = [V3::zeros(); 5];
         for (prediction, sigma) in predictions.iter_mut().zip(&sigmas) {
-            *prediction =
-                self.predict_measurement(sigma, geometry, candidate.epoch, noise.rate_scale)?;
+            *prediction = predict_measurement(
+                &self.prior,
+                sigma,
+                geometry,
+                candidate.epoch,
+                noise.rate_scale,
+            )?;
         }
         let transform =
             measurement_transform(&candidate.state, &sigmas, &predictions, observed, noise)?;
@@ -256,34 +261,35 @@ impl TcaUkf {
             accepted,
         })
     }
+}
 
-    fn predict_measurement(
-        &self,
-        state: &TcaState,
-        geometry: &StationGeometry,
-        epoch: Instant,
-        rate_scale: f64,
-    ) -> Result<V3> {
-        let tle = shifted_tle(&self.prior, state[0])?;
-        let satellite = initial_state_from_tle(&tle, &epoch)?;
-        let r = r_of(&satellite);
-        let (rr, _) = range_rate_partial(
-            &r,
-            &v_of(&satellite),
-            geometry.position(),
-            geometry.velocity(),
-        )?;
-        let (angles, _) = az_el_partial_prepared(&r, geometry.position(), geometry.rotation())?;
-        let predicted = V3::from_array([rr * rate_scale + state[1], angles[0], angles[1]]);
-        check_finite(&predicted)?;
-        Ok(predicted)
-    }
+pub(crate) fn predict_measurement(
+    prior: &TLE,
+    state: &TcaState,
+    geometry: &StationGeometry,
+    epoch: Instant,
+    rate_scale: f64,
+) -> Result<V3> {
+    let tle = shifted_tle(prior, state[0])?;
+    let satellite = initial_state_from_tle(&tle, &epoch)?;
+    let r = r_of(&satellite);
+    let (rr, _) = range_rate_partial(
+        &r,
+        &v_of(&satellite),
+        geometry.position(),
+        geometry.velocity(),
+    )?;
+    let (angles, _) = az_el_partial_prepared(&r, geometry.position(), geometry.rotation())?;
+    let predicted = V3::from_array([rr * rate_scale + state[1], angles[0], angles[1]]);
+    check_finite(&predicted)?;
+    Ok(predicted)
 }
 
 // External API boundary: Satkit requires an owned settings/TLE copy.
 
+/// Shift the element epoch in seconds, retaining mean elements and resetting SGP4.
 #[allow(clippy::disallowed_methods)]
-fn shifted_tle(prior: &TLE, seconds: f64) -> Result<TLE> {
+pub fn shifted_tle(prior: &TLE, seconds: f64) -> Result<TLE> {
     let microseconds = (seconds * 1e6).round();
     if !microseconds.is_finite()
         || microseconds <= i64::MIN as f64
