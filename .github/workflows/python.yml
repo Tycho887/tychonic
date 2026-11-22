@@ -31,6 +31,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - &check_release_tag
+        name: Verify Python release tag
+        if: startsWith(github.ref, 'refs/tags/python-v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python scripts/check_python_package.py --tag "$RELEASE_TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt,clippy
@@ -87,6 +93,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - *check_release_tag
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

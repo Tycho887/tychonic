@@ -73,6 +73,23 @@ only run validation. A manual dispatch of `python.yml` defaults to validation
 and accepts an explicit `publish_to=testpypi` or `publish_to=pypi` override
 from a Python release tag.
 
+Commit the version changes before creating the tag. To release `0.2.4`,
+check the version in the commit that GitHub will build.
+
+```sh
+release_tag=python-v0.2.4
+release_commit=$(git rev-parse HEAD)
+version=$(git show "$release_commit:pyproject.toml" | python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')
+if [ "$release_tag" = "python-v$version" ]; then
+    git tag "$release_tag" "$release_commit" && git push origin "refs/tags/$release_tag"
+else
+    echo "Commit $release_commit declares $version. Check the version before tagging." >&2
+fi
+```
+
+CI checks this tag against the package version before building the wheels
+and source distribution.
+
 Rust tags must match the package version in the root `Cargo.toml`. The Rust
 job publishes `tychonic`.
 

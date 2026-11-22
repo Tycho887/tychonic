@@ -36,13 +36,21 @@ def contents(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", nargs="?", type=Path, help="archives to validate")
     parser.add_argument("--tag")
     args = parser.parse_args()
+    if args.directory is None and args.tag is None:
+        parser.error("provide an archive directory or a release tag")
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
     version = tomllib.loads(project.read_text())["project"]["version"]
-    if args.tag is not None and args.tag != f"python-v{version}":
-        parser.error("release tag must match the Python project version")
+    expected_tag = f"python-v{version}"
+    if args.tag is not None and args.tag != expected_tag:
+        parser.error(
+            f"tag {args.tag!r} does not match pyproject.toml version {version!r} "
+            f"(expected tag {expected_tag!r})"
+        )
+    if args.directory is None:
+        return
     paths = [*args.directory.glob("*.whl"), *args.directory.glob("*.tar.gz")]
     if not paths:
         parser.error("no release archives found")
