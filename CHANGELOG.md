@@ -1,6 +1,6 @@
 # Changelog
 
-## Python 0.2.3rc3
+## Python 0.2.3rc4
 
 - `ContactBiasFit` accepts independent gradient, step and cost tolerances. Each omitted tolerance uses its native LM default. The contact solver factors the projected Jacobian to return an exactly symmetric residual-scaled Schur covariance for EKF initialization.
 - Cartesian TLE and OMM exports accept a NORAD catalog ID and international designator. Fitted OMM epochs use UTC with microsecond precision and omit the trailing `Z` for interoperability with `sgp4.omm.initialize`.
