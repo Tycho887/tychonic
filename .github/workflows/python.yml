@@ -80,6 +80,8 @@ jobs:
 
   sdist:
     runs-on: ubuntu-latest
+    outputs:
+      publish_index: ${{ steps.release.outputs.index }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -96,7 +98,7 @@ jobs:
           path: ${{ env.SATKIT_DATA }}
           key: satkit-data-0.24.1
       - run: cargo run --locked --manifest-path tools/Cargo.toml --bin provision_data
-      - run: python -m pip install build 'maturin>=1.10,<2' numpy satkit==0.24.1 pytest pandas polars
+      - run: python -m pip install build 'maturin>=1.10,<2' packaging numpy satkit==0.24.1 pytest pandas polars
       - run: python -m build --outdir dist
       - run: python scripts/check_python_package.py dist
       - run: python -m pip install --no-deps dist/*.whl
@@ -107,18 +109,35 @@ jobs:
         with:
           name: sdist
           path: dist/*.tar.gz
+      - name: Select package index
+        id: release
+        if: >-
+          startsWith(github.ref, 'refs/tags/python-v') &&
+          ((github.event_name == 'push' && !github.event.deleted) ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish_to != 'none'))
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          MANUAL_INDEX: ${{ inputs.publish_to }}
+        shell: python
+        run: |
+          import os
+          from packaging.version import Version
+
+          version = Version(os.environ["RELEASE_TAG"].removeprefix("python-v"))
+          tag_index = "testpypi" if version.is_devrelease else "pypi"
+          index = os.getenv("MANUAL_INDEX") or tag_index
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"index={index}", file=output)
 
   publish:
-    if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/python-v')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_to != 'none')
+    if: needs.sdist.outputs.publish_index != ''
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
     concurrency:
-      group: python-publish-${{ github.ref }}-${{ github.event_name == 'push' && 'testpypi' || inputs.publish_to }}
+      group: python-publish-${{ github.ref }}-${{ needs.sdist.outputs.publish_index }}
       cancel-in-progress: false
     environment:
-      name: ${{ github.event_name == 'push' && 'testpypi' || inputs.publish_to }}
+      name: ${{ needs.sdist.outputs.publish_index }}
     permissions:
       contents: read
       id-token: write
@@ -137,8 +156,8 @@ jobs:
       - run: python -m pip install twine
       - run: python -m twine check dist/*
       - uses: pypa/gh-action-pypi-publish@release/v1
-        if: github.event_name == 'push' || inputs.publish_to == 'testpypi'
+        if: needs.sdist.outputs.publish_index == 'testpypi'
         with:
           repository-url: https://test.pypi.org/legacy/
       - uses: pypa/gh-action-pypi-publish@release/v1
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to == 'pypi'
+        if: needs.sdist.outputs.publish_index == 'pypi'

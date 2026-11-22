@@ -56,39 +56,46 @@ Each version can be published only once.
 
 ## GitHub release publishing
 
-The workflows publish automatically when a release tag is pushed:
+Pushing a release tag publishes the validated artifacts to the corresponding index.
 
 | Tag | Destination | Required validation |
 | --- | --- | --- |
-| `python-v<PYTHON_VERSION>` | TestPyPI | Python 3.11–3.14 wheels, source archive, tests, lint, and archive checks |
+| Python development release, e.g. `python-v0.2.4.dev1` | TestPyPI | Python 3.11–3.14 wheels, source archive, tests, lint, and archive checks |
+| Other Python release, e.g. `python-v0.2.4` or `python-v0.2.4rc1` | PyPI | Same Python checks |
 | `v<RUST_VERSION>` | crates.io | Rust contracts, long release regressions, native comparisons, and crate verification |
 
-Python tags must match `pyproject.toml`. Rust tags must match the package
-version in the root `Cargo.toml`. The Rust job publishes `tychonic`. Branch
-pushes and pull requests run validation without publishing. Production PyPI
-publication remains a manual dispatch of `python.yml` from a Python release
-tag with `publish_to=pypi`; `publish_to=testpypi` also permits manual TestPyPI
-publication.
+Use `python-v` followed by the exact version in `pyproject.toml`. For the
+first preview of `0.2.4`, commit version `0.2.4.dev1` and push its matching
+tag. Increment the development number for each preview. When ready to
+release, commit version `0.2.4` and push `python-v0.2.4`.
+Both tags can be created on the same branch. Branch pushes and pull requests
+only run validation. A manual dispatch of `python.yml` defaults to validation
+and accepts an explicit `publish_to=testpypi` or `publish_to=pypi` override
+from a Python release tag.
 
-Configure these publishers before pushing a new release tag:
+Rust tags must match the package version in the root `Cargo.toml`. The Rust
+job publishes `tychonic`.
+
+Configure each trusted publisher before the first upload to its index.
 
 - On TestPyPI, register GitHub owner `Tycho887`, repository `tychonic`, workflow
   `python.yml`, and environment `testpypi` for project `tychonic`. Use the same
-  fields with environment `pypi` on production PyPI if needed.
+  fields with environment `pypi` on production PyPI.
 - On crates.io, register GitHub owner `Tycho887`, repository `tychonic`, workflow
   `rust.yml`, and environment `cratesio` for the `tychonic` crate. The workflow uses
   `rust-lang/crates-io-auth-action@v1` to obtain a temporary upload token. For a
   crate's first publication or when Trusted Publishing is unavailable, provide
   an API token authorized for `tychonic` as the GitHub Actions secret
   `CARGO_REGISTRY_TOKEN`; this takes precedence over Trusted Publishing.
-- Create the matching GitHub environments `testpypi`, `pypi` (if used), and
+- Create the matching GitHub environments `testpypi`, `pypi`, and
   `cratesio`. Any configured environment approval rules still apply.
 
 The release tag must point to a commit containing the corrected workflow and
 matching package versions. Rerunning a failed run uses the workflow from its
-original commit. When preparing a new Python version, also update
-`python/Cargo.toml` and `python/Cargo.lock`. An uploaded distribution cannot be
-overwritten, so use an unused version for subsequent TestPyPI releases.
+original commit. When preparing a new Python version, keep the package's
+`__version__` declarations and `uv.lock` in sync. Update the binding version
+in `python/Cargo.toml` and `python/Cargo.lock` using Cargo's version syntax
+(e.g. `0.2.4-dev.1` for Python `0.2.4.dev1`).
 
 Consumers install from crates.io:
 
