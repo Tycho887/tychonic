@@ -160,6 +160,20 @@ def arc(
 def mean_elements(
     config: NativePropagation, x: Sequence[float], epochs: Sequence[str]
 ) -> tuple[list[str], str]: ...
+def fitted_tle(
+    config: NativePropagation,
+    x: Sequence[float],
+    epochs: Sequence[str],
+    norad_catalog_id: int | None = None,
+    international_designator: str | None = None,
+) -> list[str]: ...
+def fitted_omm(
+    config: NativePropagation,
+    x: Sequence[float],
+    epochs: Sequence[str],
+    norad_catalog_id: int | None = None,
+    international_designator: str | None = None,
+) -> str: ...
 def contacts(
     config: NativePropagation,
     guess: Sequence[float],
@@ -169,6 +183,7 @@ def contacts(
     iterations: int | None = None,
     fov: float | None = None,
     near: int | None = None,
+    tolerances: tuple[float | None, float | None, float | None] | None = None,
 ) -> tuple[
     list[float], Rows | None, list[tuple[str, float]], float, int, str, float | None
 ]: ...

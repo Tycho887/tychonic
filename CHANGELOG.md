@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## Python 0.2.3 (release candidate)
 
+- `ContactBiasFit` accepts independent gradient, step and cost tolerances. Each omitted tolerance uses its native LM default. The contact solver factors the projected Jacobian to return an exactly symmetric residual-scaled Schur covariance for EKF initialization.
+- Cartesian TLE and OMM exports accept a NORAD catalog ID and international designator. Fitted OMM epochs use UTC with microsecond precision and omit the trailing `Z` for interoperability with `sgp4.omm.initialize`.
+- OEM exports include the stored GCRF orbital covariance at the estimate epoch when it lies within the sampled interval.
 - Add a batch SGP4 fit for TLE epoch offset, offset rate, and Doppler bias from joint Doppler and pointing observations. Python callers can use `fit_tle_correction()` with `TrackingData` (also available as `JobData`) and export the correction at a handoff time. [Python API](docs/python-api.md#tlecorrection)
 
 ## Python 0.2.1

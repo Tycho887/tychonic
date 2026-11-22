@@ -613,7 +613,7 @@ class StateEstimate:
         return OrbitalMarginal(
             self.epoch,
             np.concatenate((self.position_m, self.velocity_m_s)),
-            self.covariance[:6, :6].copy(),
+            np.asarray(self.covariance)[:6, :6].copy(),
         )
 
     def _parameters(self, drag=False):
@@ -629,15 +629,41 @@ class StateEstimate:
             forces = replace(forces, fixed_drag_m2_kg=self.drag_m2_kg)
         return (forces._config(self.epoch), self._parameters(), epochs)
 
-    def to_tle(self, epochs: Sequence[Epoch], *, force_model: ForceModel) -> TLE:
+    def to_tle(
+        self,
+        epochs: Sequence[Epoch],
+        *,
+        force_model: ForceModel,
+        norad_catalog_id: int | None = None,
+        international_designator: str | None = None,
+    ) -> TLE:
         """Fit SGP4 mean elements to the Cartesian arc sampled at epochs."""
-        return tuple(_native.mean_elements(*self._export_args(epochs, force_model))[0])
-
-    def to_omm(self, epochs: Sequence[Epoch], *, force_model: ForceModel) -> OMM:
-        """Return fitted SGP4 mean elements as an OMM mapping for this arc."""
-        return json.loads(
-            _native.mean_elements(*self._export_args(epochs, force_model))[1]
+        return tuple(
+            _native.fitted_tle(
+                *self._export_args(epochs, force_model),
+                norad_catalog_id,
+                international_designator,
+            )
         )
+
+    def to_omm(
+        self,
+        epochs: Sequence[Epoch],
+        *,
+        force_model: ForceModel,
+        norad_catalog_id: int | None = None,
+        international_designator: str | None = None,
+    ) -> OMM:
+        """Return fitted SGP4 mean elements as an OMM mapping for this arc."""
+        omm = json.loads(
+            _native.fitted_omm(
+                *self._export_args(epochs, force_model),
+                norad_catalog_id,
+                international_designator,
+            )
+        )
+        omm["EPOCH"] = omm["EPOCH"].removesuffix("Z")
+        return omm
 
     def to_oem(
         self,
@@ -758,6 +784,9 @@ class ContactBiasFit(OptimizerProfile):
     """Project out one Doppler bias per contact, optionally using soft pointing."""
 
     fit_drag: bool = False
+    gradient_tolerance: float | None = None
+    step_tolerance: float | None = None
+    cost_tolerance: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

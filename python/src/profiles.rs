@@ -2,13 +2,13 @@
 use crate::{
     common::*,
     config::NativePropagation,
-    solve::{Rows, rows},
+    solve::{LmTolerances, Rows, lm_settings, rows},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use tychonic::{
     kernels::*,
     measurements::{GaussianPrior, RfBuilder, RfPriors},
-    numeris::{DynVector, optim::LmSettings},
+    numeris::DynVector,
     optim::{constrained::*, *},
     satkit::Instant,
 };
@@ -33,7 +33,7 @@ fn station(s: [f64; 3]) -> GroundStation {
 }
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None))]
+#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None,tolerances=None))]
 pub fn contacts(
     py: Python<'_>,
     config: &NativePropagation,
@@ -44,6 +44,7 @@ pub fn contacts(
     iterations: Option<usize>,
     fov: Option<f64>,
     near: Option<usize>,
+    tolerances: Option<LmTolerances>,
 ) -> PyResult<BiasFit> {
     py.detach(move || {
         let mut rr = Vec::new();
@@ -137,7 +138,7 @@ pub fn contacts(
                 },
             )
             .map_err(kernel_error)?;
-            let settings = lm(iterations);
+            let settings = lm_settings(iterations, tolerances.unwrap_or_default());
             let fit = fit_varpro(&problem, &DynVector::from_vec(guess), None, &settings)
                 .map_err(fit_error)?;
             Ok((
@@ -164,14 +165,6 @@ fn last(epochs: &[Instant]) -> PyResult<String> {
         .map(Instant::as_rfc3339)
         .ok_or_else(|| PyValueError::new_err("empty observations"))
 }
-fn lm(iterations: Option<usize>) -> LmSettings<f64> {
-    let mut s = LmSettings::default();
-    if let Some(n) = iterations {
-        s.max_iter = n;
-    }
-    s
-}
-
 #[derive(serde::Deserialize)]
 struct RfOptions {
     carrier: f64,
@@ -262,7 +255,8 @@ pub fn passive(
             return Err(PyValueError::new_err("invalid RF guess dimension"));
         }
         initial.as_mut_slice()[..guess.len()].copy_from_slice(&guess);
-        let fit = fit_passive_rf(&problem, &initial, &lm(o.iterations)).map_err(fit_error)?;
+        let settings = lm_settings(o.iterations, Default::default());
+        let fit = fit_passive_rf(&problem, &initial, &settings).map_err(fit_error)?;
         Ok((
             fit.parameters.as_slice().to_vec(),
             rows(&fit.covariance),

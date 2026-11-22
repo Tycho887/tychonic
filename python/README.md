@@ -1,6 +1,6 @@
 # Tychonic for Python
 
-Tychonic 0.2.1 is the Python release candidate for the Rust 0.10.1 kernels.
+Tychonic 0.2.3 is the Python release candidate for the Rust 0.10.1 kernels.
 The public API accepts NumPy columns, UTC epochs, and calibrated uncertainties.
 The extension performs propagation, fitting, filtering, smoothing, and acquisition planning in Rust.
 

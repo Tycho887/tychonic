@@ -128,6 +128,9 @@ def _contacts(problem, config, guess):
         p.max_iterations,
         p.full_fov_rad if hard else None,
         None if n == "all" else n,
+        tolerances=None
+        if hard
+        else (p.gradient_tolerance, p.step_tolerance, p.cost_tolerance),
     )
     details = dict(
         contact_bias_hz={UUID(k): -v * carriers[UUID(k)] / _C for k, v in bias},

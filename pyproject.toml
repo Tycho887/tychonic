@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tychonic"
-version = "0.2.1"
+version = "0.2.3"
 description = "Orbit determination, sensor fusion, and satellite acquisition backed by Rust"
 readme = "python/README.md"
 requires-python = ">=3.11,<3.15"

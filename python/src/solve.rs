@@ -35,6 +35,19 @@ type Fit = (
     Option<String>,
     String,
 );
+pub(crate) type LmTolerances = (Option<f64>, Option<f64>, Option<f64>);
+
+pub(crate) fn lm_settings(iterations: Option<usize>, tolerances: LmTolerances) -> LmSettings<f64> {
+    let defaults = LmSettings::default();
+    LmSettings {
+        max_iter: iterations.unwrap_or(defaults.max_iter),
+        grad_tol: tolerances.0.unwrap_or(defaults.grad_tol),
+        x_tol: tolerances.1.unwrap_or(defaults.x_tol),
+        f_tol: tolerances.2.unwrap_or(defaults.f_tol),
+        ..defaults
+    }
+}
+
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(batches, config, guess, covariance, options, prior=None))]
@@ -67,14 +80,7 @@ pub fn calibrated(
                 )
                 .map_err(kernel_error)?;
         }
-        let settings = LmSettings::default();
-        let settings = LmSettings {
-            max_iter: options.0.unwrap_or(settings.max_iter),
-            grad_tol: options.1.unwrap_or(settings.grad_tol),
-            x_tol: options.2.unwrap_or(settings.x_tol),
-            f_tol: options.3.unwrap_or(settings.f_tol),
-            ..settings
-        };
+        let settings = lm_settings(options.0, (options.1, options.2, options.3));
         let guess = DynVector::from_vec(guess);
         let epoch = problem
             .timestamps()
@@ -186,13 +192,12 @@ pub(crate) fn elements(tle: &TLE) -> PyResult<([String; 2], String)> {
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((lines, omm))
 }
-#[pyfunction]
-pub fn mean_elements(
+fn fit_mean_elements(
     py: Python<'_>,
     config: &NativePropagation,
     x: Vec<f64>,
     epochs: Vec<String>,
-) -> PyResult<([String; 2], String)> {
+) -> PyResult<TLE> {
     let epochs = times(epochs)?;
     py.detach(|| {
         let sample = config
@@ -218,6 +223,70 @@ pub fn mean_elements(
                 result.status, result.n_iter, result.best_norm
             )));
         }
-        elements(&tle)
+        Ok(tle)
     })
+}
+
+#[pyfunction]
+pub fn mean_elements(
+    py: Python<'_>,
+    config: &NativePropagation,
+    x: Vec<f64>,
+    epochs: Vec<String>,
+) -> PyResult<([String; 2], String)> {
+    elements(&fit_mean_elements(py, config, x, epochs)?)
+}
+
+fn identified_omm(tle: &TLE, catalog_id: Option<u32>, designator: Option<String>) -> OMM {
+    let mut omm = OMM::from_tle(tle);
+    if let Some(id) = catalog_id {
+        omm.norad_cat_id = Some(id);
+    }
+    if let Some(id) = designator {
+        omm.object_id = id;
+    }
+    omm
+}
+
+#[pyfunction]
+#[pyo3(signature=(config, x, epochs, norad_catalog_id=None, international_designator=None))]
+pub fn fitted_tle(
+    py: Python<'_>,
+    config: &NativePropagation,
+    x: Vec<f64>,
+    epochs: Vec<String>,
+    norad_catalog_id: Option<u32>,
+    international_designator: Option<String>,
+) -> PyResult<[String; 2]> {
+    let fit = fit_mean_elements(py, config, x, epochs)?;
+    let omm = identified_omm(&fit, norad_catalog_id, international_designator);
+    let tle = omm.to_tle();
+    // Satkit clears fields it cannot convert. A TLE must retain the supplied identity.
+    if tle.intl_desig.len() > 8 || OMM::from_tle(&tle).object_id != omm.object_id {
+        return Err(PyValueError::new_err(
+            "international designator cannot be represented in a TLE",
+        ));
+    }
+    if Some(tle.sat_num as u32) != omm.norad_cat_id {
+        return Err(PyValueError::new_err(
+            "NORAD catalog ID cannot be represented in a TLE",
+        ));
+    }
+    tle.to_2line()
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature=(config, x, epochs, norad_catalog_id=None, international_designator=None))]
+pub fn fitted_omm(
+    py: Python<'_>,
+    config: &NativePropagation,
+    x: Vec<f64>,
+    epochs: Vec<String>,
+    norad_catalog_id: Option<u32>,
+    international_designator: Option<String>,
+) -> PyResult<String> {
+    let fit = fit_mean_elements(py, config, x, epochs)?;
+    let omm = identified_omm(&fit, norad_catalog_id, international_designator);
+    serde_json::to_string(&omm).map_err(|e| PyValueError::new_err(e.to_string()))
 }

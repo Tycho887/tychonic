@@ -2,12 +2,14 @@
 
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 from itertools import groupby
 from pathlib import Path
 from uuid import UUID
 
 import numpy as np
 import pytest
+import satkit
 import tychonic as tc
 
 FIXTURE = json.loads((Path(__file__).parent / "data/two_contacts.json").read_text())
@@ -211,6 +213,39 @@ def test_exports(tmp_path):
         text.split("META_STOP\n")[1].splitlines()[0].split(" ", 1)[1], sep=" "
     )
     np.testing.assert_allclose(state[:3], seed.position_m / 1000)
+    assert "COVARIANCE_START" not in text
+
+
+@pytest.mark.parametrize("offsets", [(-2, -1), (-1, 0), (-1, 1), (0, 1), (1, 2)])
+def test_oem_covariance_at_estimate_epoch(offsets):
+    seed = problem(job(0, 3)).initial_guess
+    # Include cross terms and both non-orbital axes.
+    basis = np.arange(1, 65, dtype=float).reshape(8, 8)
+    covariance = basis @ basis.T + np.eye(8)
+    seed = replace(seed, drag_m2_kg=0.02, doppler_bias_hz=5.0, covariance=covariance)
+    at = datetime.fromisoformat(seed.epoch)
+    epochs = [(at + timedelta(seconds=dt)).isoformat() for dt in offsets]
+    text = seed.to_oem(
+        epochs,
+        force_model=FORCES,
+        object_name="SAT",
+        object_id="1998-067A",
+        originator="Telemetry",
+    )
+    blocks = text.split("COVARIANCE_START\n")
+    if not offsets[0] <= 0 <= offsets[1]:
+        assert len(blocks) == 1
+        return
+    _, block = blocks
+    epoch, frame, *rows, stop = block.splitlines()
+    assert epoch == "EPOCH = " + seed.epoch.removesuffix("Z")
+    assert frame == "COV_REF_FRAME = GCRF"
+    assert stop == "COVARIANCE_STOP"
+    assert len(rows) == 6
+    for i, row in enumerate(rows):
+        np.testing.assert_allclose(
+            np.fromstring(row, sep=" ") * 1e6, covariance[i, : i + 1]
+        )
 
 
 def test_tle_prior_and_acquisition(reference):
@@ -301,8 +336,6 @@ def test_ukf_carrier_checkpoint_and_replacement(reference):
 
 @pytest.mark.parametrize("offset_s", [0.0, 299.875])
 def test_mean_elements_exports(reference, offset_s):
-    from datetime import datetime, timedelta
-
     data = reference["acquisition"]
     tle = tuple(data["tle"].strip().splitlines()[-2:])
     start = datetime.fromisoformat(data["start"]) + timedelta(seconds=offset_s)
@@ -320,11 +353,24 @@ def test_mean_elements_exports(reference, offset_s):
         (start + timedelta(minutes=(i - 30) * 3)).isoformat().replace("+00:00", "Z")
         for i in range(61)
     ]
-    exported = seed.to_tle(epochs, force_model=FORCES)
+    identity = dict(norad_catalog_id=25544, international_designator="1998-067A")
+    options = identity if offset_s else {}
+    exported = seed.to_tle(epochs, force_model=FORCES, **options)
     assert len(exported) == 2
+    for line in exported:
+        assert len(line) == 69
+        checksum = sum(int(c) for c in line[:68] if c.isdigit()) + line[:68].count("-")
+        assert int(line[-1]) == checksum % 10
     restored = tc.StateEstimate.from_tle(exported, at=epoch, uncertainty=uncertainty)
     assert np.linalg.norm(restored.position_m - seed.position_m) < 500
-    assert float(seed.to_omm(epochs, force_model=FORCES)["MEAN_MOTION"]) > 0
+    omm = seed.to_omm(epochs, force_model=FORCES, **options)
+    assert float(omm["MEAN_MOTION"]) > 0
+    assert omm["TIME_SYSTEM"] == "UTC"
+    assert omm["EPOCH"] == start.strftime("%Y-%m-%dT%H:%M:%S.%f")
+    parsed = satkit.TLE.from_lines(exported)[0].to_omm()
+    for product in (omm, parsed):
+        assert product["NORAD_CAT_ID"] == (25544 if options else 0)
+        assert product["OBJECT_ID"] == ("1998-067A" if options else "UNKNOWN")
 
 
 def test_polars_and_optical_batches():
@@ -384,6 +430,31 @@ def test_doppler_bias_and_constrained_profiles():
         if isinstance(profile, tc.ConstrainedFit):
             assert fit.estimate.covariance is None
             assert fit.max_pointing_violation_rad <= 1e-8
+
+
+@pytest.mark.parametrize(
+    ("setting", "iterations"),
+    [("gradient_tolerance", 0), ("step_tolerance", 1), ("cost_tolerance", 1)],
+)
+def test_contact_fit_applies_each_stopping_tolerance(setting, iterations):
+    data = tc.TrackingData(KEY)
+    for batch in job(0, 42).batches:
+        data.add_joint(
+            tc.ObservationBatch(
+                samples=batch.samples,
+                doppler_hz=batch.doppler_hz,
+                azimuth_rad=batch.azimuth_rad,
+                elevation_rad=batch.elevation_rad,
+                covariance=np.diag([1.0, 1e-6, 1e-6]),
+            )
+        )
+    # Each criterion alone must stop this fit inside a one-step budget.
+    profile = tc.ContactBiasFit(max_iterations=1, **{setting: 1e20})
+    result = replace(problem(data), profile=profile).solve()
+    assert result.iterations == iterations
+    assert len(result.contact_bias_hz) == 2
+    assert result.covariance_method == "residual_scaled_schur"
+    assert result.estimate.covariance.shape == (6, 6)
 
 
 def test_rf_fit_and_propagated_output():

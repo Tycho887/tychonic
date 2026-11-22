@@ -82,4 +82,13 @@ def oem(estimate, epochs, forces, name, object_id, originator):
         t + " " + " ".join(format(v, ".17g") for v in row)
         for t, row in zip(times, states, strict=True)
     )
+    epoch = _utc(estimate.epoch)
+    if estimate.covariance is not None and times[0] <= epoch <= times[-1]:
+        covariance = estimate.orbital_marginal().covariance_si / 1e6
+        lines.extend(["COVARIANCE_START", f"EPOCH = {epoch}", "COV_REF_FRAME = GCRF"])
+        lines.extend(
+            " ".join(format(v, ".17g") for v in row[: i + 1])
+            for i, row in enumerate(covariance)
+        )
+        lines.append("COVARIANCE_STOP")
     return "\n".join(lines) + "\n"

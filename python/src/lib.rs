@@ -40,6 +40,8 @@ fn register_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(solve::tle_seed, module)?)?;
     module.add_function(wrap_pyfunction!(solve::arc, module)?)?;
     module.add_function(wrap_pyfunction!(solve::mean_elements, module)?)?;
+    module.add_function(wrap_pyfunction!(solve::fitted_tle, module)?)?;
+    module.add_function(wrap_pyfunction!(solve::fitted_omm, module)?)?;
     module.add_function(wrap_pyfunction!(orbit::fit_orbit, module)?)?;
     module.add_function(wrap_pyfunction!(orbit::white_acceleration_noise, module)?)?;
     module.add_function(wrap_pyfunction!(common::elapsed, module)?)?;

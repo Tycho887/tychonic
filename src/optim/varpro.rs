@@ -1,5 +1,5 @@
 //! Variable projection for per-contact constant range-rate biases.
-use super::{FitError, ODProblem, run_lm};
+use super::{CovarianceError, FitError, ODProblem, parameter_covariance, run_lm};
 use crate::kernels::{
     Evaluation, GroundStation, KernelError, MeasurementNoise, PreparedBatch, PreparedGeometry,
     PropagationConfig, Result,
@@ -359,14 +359,17 @@ impl ContactBiasProblem {
             .ok_or(KernelError::InvalidInput(
                 "covariance requires positive residual degrees of freedom",
             ))?;
-        let information = &evaluation.jacobian.transpose() * &evaluation.jacobian;
-        let inverse = information.inverse().map_err(|_| KernelError::Singular)?;
         let scale = evaluation.rss() / dof as f64;
         if !scale.is_finite() {
             return Err(KernelError::Numerical("residual scale is not finite"));
         }
-        let covariance = inverse * scale;
-        if (0..columns).any(|i| (0..columns).any(|j| !covariance[(i, j)].is_finite())) {
+        let reduced = parameter_covariance(&evaluation.jacobian).map_err(|error| match error {
+            CovarianceError::RankDeficient { .. } => KernelError::Singular,
+            CovarianceError::InvalidInput(msg) => KernelError::InvalidInput(msg),
+            CovarianceError::Numerical(msg) => KernelError::Numerical(msg),
+        })?;
+        let covariance = reduced.matrix * scale;
+        if !covariance.as_slice().iter().all(|v| v.is_finite()) {
             return Err(KernelError::Numerical("covariance is not finite"));
         }
         Ok(covariance)

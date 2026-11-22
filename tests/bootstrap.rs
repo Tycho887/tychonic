@@ -523,6 +523,7 @@ fn covariance_matches_the_schur_complement_and_joint_state_block() {
     let information = &reduced.jacobian.transpose() * &reduced.jacobian;
     let schur = information.inverse().unwrap() * (reduced.rss() / dof as f64);
     let covariance = problem.covariance(&guess).unwrap();
+    assert_eq!(covariance, covariance.transpose());
     for row in 0..columns {
         for column in 0..columns {
             close(

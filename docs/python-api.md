@@ -168,9 +168,9 @@ Use `from_tle` with two TLE lines, evaluation epoch `at`, and a `TleAgeUncertain
 | Method | Arguments and result |
 | --- | --- |
 | `estimate.orbital_marginal()` | Returns an `OrbitalMarginal` at the same `epoch`. Its `state_si` is a six-vector and `covariance_si` is a copy of the 6×6 Cartesian block. Raises `CovarianceError` for a point estimate. |
-| `estimate.to_tle(epochs, *, force_model)` | Propagates with the given force model at a sequence of UTC epochs spanning the estimate epoch, fits SGP4 mean elements to the arc, and returns two TLE lines. A short arc can fail to constrain the fit. |
-| `estimate.to_omm(epochs, *, force_model)` | Fits the same arc and returns its mean elements as an OMM mapping. |
-| `estimate.to_oem(epochs, *, force_model, object_name, object_id, originator)` | Returns CCSDS OEM text with Cartesian GCRF samples in km and km/s. Supply strictly increasing UTC epochs, the propagation model, object name and identifier, and issuing organization. |
+| `estimate.to_tle(epochs, *, force_model, norad_catalog_id=None, international_designator=None)` | Fits SGP4 mean elements to a Cartesian arc spanning the estimate epoch and returns two checksummed TLE lines. A short arc can fail to constrain the fit. Supply the catalog number as an integer and the designator in full form, e.g. `25544` and `"1998-067A"`. Both must fit their TLE fields. |
+| `estimate.to_omm(epochs, *, force_model, norad_catalog_id=None, international_designator=None)` | Fits the same arc and returns an OMM mapping. The optional identifiers populate `NORAD_CAT_ID` and `OBJECT_ID`. `TIME_SYSTEM` declares UTC and `EPOCH` includes six fractional digits without a zone suffix. |
+| `estimate.to_oem(epochs, *, force_model, object_name, object_id, originator)` | Returns CCSDS OEM text with Cartesian GCRF samples in km and km/s. Supply strictly increasing UTC epochs. A covariance-bearing estimate contributes one GCRF orbital covariance block at its epoch when it lies within the inclusive sampled interval. |
 
 ### TleCorrection
 
@@ -213,7 +213,8 @@ Pass a spacecraft's `TrackingData`, a starting `StateEstimate`, a `ForceModel`, 
 tc.OptimizerProfile(*, max_iterations=None)
 tc.CalibratedLM(*, max_iterations=None, fit_drag=False, covariance=True,
                 gradient_tolerance=None, step_tolerance=None, cost_tolerance=None)
-tc.ContactBiasFit(*, max_iterations=None, fit_drag=False)
+tc.ContactBiasFit(*, max_iterations=None, fit_drag=False,
+                 gradient_tolerance=None, step_tolerance=None, cost_tolerance=None)
 tc.PassiveRFFit(*, max_iterations=None, frequency_offset_hz, phase_offset_rad,
                 drift_correlation_s, drift_sigma_rad, fit_drag=False,
                 phase_baseline_sigma_m=None, differential_baseline_sigma_m=None)
@@ -225,7 +226,7 @@ tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3)
 | Profile | Use and arguments |
 | --- | --- |
 | `CalibratedLM` | Fit measurements with full calibrated covariance. `covariance=True` requests absolute state covariance, or posterior covariance with a weighted prior. Set it to `False` for a point fit. Optional gradient, parameter-step, and cost tolerances override native stopping criteria. |
-| `ContactBiasFit` | Fit the orbit and one Doppler bias per contact, optionally with soft pointing. Use a single carrier per contact, a common sigma after conversion to range rate, and independent, constant azimuth and elevation sigmas. Returns residual-scaled Schur covariance. |
+| `ContactBiasFit` | Fit the orbit and one Doppler bias per contact, optionally with soft pointing. Each optional stopping tolerance overrides the corresponding native LM default. Use a single carrier per contact, a common sigma after conversion to range rate, and independent, constant azimuth and elevation sigmas. Returns residual-scaled Schur covariance. |
 | `PassiveRFFit` | Fit Doppler with optional continuous phase, and optionally differential Doppler alongside phase. Supply a diagonal weighted orbit prior, Gaussian priors on frequency (Hz) and phase (rad) offsets, and the correlation time (s) and stationary sigma (rad) of the phase drift. Optional baseline sigmas are three ENU standard deviations in metres for fitting the corresponding baseline corrections. Batches share the carrier, channels, and measurement covariance. In the three-channel case Doppler and differential Doppler share the antenna-1 noise. |
 | `ConstrainedFit` | Fit orbit, drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
 
