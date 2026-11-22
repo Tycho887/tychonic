@@ -74,6 +74,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import _catalogue, _exports, _native, _profiles, _search
+from .gnss import GnssFixBatch, GnssReadingRef, GnssResiduals
+from .verification import EstimateArc, EstimateDifferential
 
 if TYPE_CHECKING:
     import polars as pl
@@ -624,6 +626,33 @@ class StateEstimate:
             return np.append(orbit, self.drag_m2_kg)
         return orbit
 
+    @classmethod
+    def from_oem(cls, path: Path, *, at: Epoch) -> StateEstimate:
+        """Read one orbital state from a Tychonic OEM, interpolating within coverage."""
+        return EstimateArc.from_oem(path).at(at)
+
+    def __sub__(self, reference):
+        if not isinstance(reference, StateEstimate):
+            return NotImplemented
+        return EstimateArc.from_estimates([self]) - EstimateArc.from_estimates(
+            [reference]
+        )
+
+    def to_arc(
+        self, epochs: Sequence[Epoch], *, force_model: ForceModel
+    ) -> EstimateArc:
+        """Sample the orbit and deterministically transport its orbital covariance."""
+        times = tuple(epochs)
+        if self.covariance is None:
+            states = _native.arc(*self._export_args(times, force_model))
+            return EstimateArc(times, states)
+        drag = self.drag_m2_kg is not None
+        x = self._parameters(drag)
+        config = force_model._config(self.epoch, drag)
+        p = np.asarray(self.covariance)[: len(x), : len(x)]
+        states, matrices = _native.arc_with_covariance(config, x, times, p)
+        return EstimateArc(times, states, dict(zip(times, matrices, strict=True)))
+
     def _export_args(self, epochs, forces):
         if self.drag_m2_kg is not None:
             forces = replace(forces, fixed_drag_m2_kg=self.drag_m2_kg)
@@ -849,7 +878,7 @@ class ODProblem:
     full covariance through a Cholesky-whitened prior residual.
     """
 
-    data: TrackingData
+    data: TrackingData | GnssFixBatch
     _: KW_ONLY
     initial_guess: StateEstimate
     force_model: ForceModel
@@ -857,6 +886,10 @@ class ODProblem:
     weighted_prior: StateEstimate | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.data, GnssFixBatch) and not isinstance(
+            self.profile, CalibratedLM
+        ):
+            raise ValueError("GNSS fitting requires CalibratedLM")
         prior = self.weighted_prior
         if prior is None:
             if isinstance(self.profile, PassiveRFFit):
@@ -941,9 +974,10 @@ class FilterUpdate:
 
     batch_index: int
     row_index: int
-    reading: ReadingRef
+    reading: ReadingRef | GnssReadingRef
     accepted: bool
     normalized_innovation_squared: float
+    innovation: tuple[float, ...] | None = None
 
 
 Estimate = TypeVar("Estimate", StateEstimate, TleCorrection)
@@ -966,8 +1000,8 @@ class FilterCheckpoint:
     spacecraft_id: UUID
     estimate_epoch: Epoch
     last_contributing_epoch: Epoch | None
-    last_processed_reading: ReadingRef | None
-    last_accepted_observation: ReadingRef | None
+    last_processed_reading: ReadingRef | GnssReadingRef | None
+    last_accepted_observation: ReadingRef | GnssReadingRef | None
     payload: bytes
 
 
@@ -993,6 +1027,7 @@ class EnsembleFilter(ABC, Generic[Estimate]):
         noise: OrbitProcessNoise = OrbitProcessNoise(),
         gate: float | None = None,
         retain_history: bool = False,
+        estimate_doppler_bias: bool = True,
     ) -> OrbitEKFCatalogue:
         """Configure a catalogue of Cartesian orbit and additive Doppler-bias EKFs."""
         return OrbitEKFCatalogue(
@@ -1000,6 +1035,7 @@ class EnsembleFilter(ABC, Generic[Estimate]):
             noise=noise,
             gate=gate,
             retain_history=retain_history,
+            estimate_doppler_bias=estimate_doppler_bias,
         )
 
     @staticmethod
@@ -1035,7 +1071,7 @@ class EnsembleFilter(ABC, Generic[Estimate]):
         return _catalogue.get(self, spacecraft_id)
 
     def checkpoint(self, spacecraft_id: UUID) -> FilterCheckpoint:
-        """Capture the entire entry and its reading cursors in checkpoint version 1."""
+        """Capture the entry and its reading cursors in a versioned checkpoint."""
         return _catalogue.checkpoint(self, spacecraft_id)
 
     def restore(self, checkpoint: FilterCheckpoint) -> None:
@@ -1055,6 +1091,11 @@ class OrbitEKFCatalogue(EnsembleFilter[StateEstimate]):
     noise: OrbitProcessNoise
     gate: float | None = None
     retain_history: bool = False
+    estimate_doppler_bias: bool = True
+
+    def update_gnss(self, fixes: GnssFixBatch) -> tuple[FilterUpdate, ...]:
+        """Update the same spacecraft entry from calibrated navigation fixes."""
+        return _catalogue.update_gnss(self, fixes)
 
     def add_spacecraft(
         self,
@@ -1273,6 +1314,11 @@ __all__ = [
     "RankDeficientError",
     "OrbitalMarginal",
     "StateEstimate",
+    "EstimateArc",
+    "EstimateDifferential",
+    "GnssFixBatch",
+    "GnssReadingRef",
+    "GnssResiduals",
     "TleCorrection",
     "fit_tle_correction",
     "OptimizerProfile",

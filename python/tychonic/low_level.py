@@ -43,7 +43,7 @@ from .estimation import (
 )
 from .measurements import GroundStation, Interferometer, MeasurementBatch, Observable
 
-__version__ = "0.2.3rc4"
+__version__ = "0.2.5"
 
 __all__ = [
     "__version__",

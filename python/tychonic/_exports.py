@@ -62,7 +62,16 @@ def oem(estimate, epochs, forces, name, object_id, originator):
     times = [_utc(t) for t in epochs]
     if not times or times != sorted(set(times)):
         raise ValueError("OEM epochs must be nonempty and strictly chronological")
-    states = np.asarray(_native.arc(*estimate._export_args(epochs, forces))) / 1000
+    states = np.asarray(_native.arc(*estimate._export_args(epochs, forces)))
+    epoch = _utc(estimate.epoch)
+    covariances = {}
+    if estimate.covariance is not None and times[0] <= epoch <= times[-1]:
+        covariances[epoch] = estimate.orbital_marginal().covariance_si
+    return render_oem(times, states, covariances, name, object_id, originator)
+
+
+def render_oem(epochs, states, covariances, name, object_id, originator):
+    times = [_utc(t) for t in epochs]
     creation = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
     lines = [
         "CCSDS_OEM_VERS = 2.0",
@@ -80,15 +89,16 @@ def oem(estimate, epochs, forces, name, object_id, originator):
     ]
     lines.extend(
         t + " " + " ".join(format(v, ".17g") for v in row)
-        for t, row in zip(times, states, strict=True)
+        for t, row in zip(times, np.asarray(states) / 1000, strict=True)
     )
-    epoch = _utc(estimate.epoch)
-    if estimate.covariance is not None and times[0] <= epoch <= times[-1]:
-        covariance = estimate.orbital_marginal().covariance_si / 1e6
-        lines.extend(["COVARIANCE_START", f"EPOCH = {epoch}", "COV_REF_FRAME = GCRF"])
-        lines.extend(
-            " ".join(format(v, ".17g") for v in row[: i + 1])
-            for i, row in enumerate(covariance)
-        )
+    if covariances:
+        lines.append("COVARIANCE_START")
+        for epoch, matrix in sorted(covariances.items()):
+            lines.extend([f"EPOCH = {_utc(epoch)}", "COV_REF_FRAME = GCRF"])
+            covariance = np.asarray(matrix) / 1e6
+            lines.extend(
+                " ".join(format(v, ".17g") for v in row[: i + 1])
+                for i, row in enumerate(covariance)
+            )
         lines.append("COVARIANCE_STOP")
     return "\n".join(lines) + "\n"

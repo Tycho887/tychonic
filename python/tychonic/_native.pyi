@@ -39,6 +39,16 @@ class NativeBatch:
         self, propagation: NativePropagation, x: list[float]
     ) -> list[list[float]]: ...
 
+class NativeGnssBatch:
+    def __init__(
+        self,
+        times: Sequence[str],
+        frame: str,
+        values: NDArray[np.float64],
+        covariance: NDArray[np.float64],
+    ) -> None: ...
+    def values_gcrf(self) -> list[list[float]]: ...
+
 class NativeOrbitEKF:
     def __init__(
         self,
@@ -61,6 +71,15 @@ class NativeOrbitEKF:
     def filter_batches(
         self, batches: list[NativeBatch], process_noise: Callable, gate: float | None
     ) -> list[tuple[str, int, int, float, bool]]: ...
+    def observe_gnss(
+        self,
+        batch: NativeGnssBatch,
+        row: int,
+        acceleration: float,
+        bias: float,
+        retain_history: bool,
+        gate: float | None,
+    ) -> tuple[list[float], float, bool]: ...
     def update_bias(
         self,
         batches: list[NativeBatch],
@@ -137,6 +156,7 @@ def shifted_elements(prior: str, offset: float) -> tuple[list[str], str]: ...
 def fit_tle_correction(
     batches: Sequence[NativeBatch], prior: str, epoch: str
 ) -> tuple[list[float], Rows]: ...
+def gps_epoch(week: int, seconds: float) -> str: ...
 def elapsed(previous: str, next: str) -> float: ...
 def tle_seed(source: str, at: str) -> tuple[list[float], float]: ...
 def particles(source: str, offsets: NDArray[np.float64]) -> list[str]: ...
@@ -147,6 +167,7 @@ def calibrated(
     covariance: bool,
     options: tuple[int | None, float | None, float | None, float | None],
     prior: tuple[Sequence[float], NDArray[np.float64]] | None = None,
+    gnss: NativeGnssBatch | None = None,
 ) -> tuple[list[float], Rows | None, float, int, int | None, str | None, str]: ...
 def transport(
     config: NativePropagation,
@@ -157,6 +178,20 @@ def transport(
 def arc(
     config: NativePropagation, x: Sequence[float], epochs: Sequence[str]
 ) -> Rows: ...
+def arc_with_covariance(
+    config: NativePropagation,
+    x: Sequence[float],
+    epochs: Sequence[str],
+    covariance: NDArray[np.float64],
+) -> tuple[Rows, list[Rows]]: ...
+def arc_elements(
+    states: NDArray[np.float64],
+    epochs: Sequence[str],
+    at: str,
+    product: str,
+    catalog_id: int | None = None,
+    designator: str | None = None,
+) -> list[str]: ...
 def mean_elements(
     config: NativePropagation, x: Sequence[float], epochs: Sequence[str]
 ) -> tuple[list[str], str]: ...

@@ -64,6 +64,7 @@ impl<'g> std::ops::Deref for BatchSource<'g> {
 pub struct ODProblem<'g> {
     config: PropagationConfig,
     batches: BatchSource<'g>,
+    gnss: Option<&'g crate::measurements::GnssBatch>,
     timestamps: Vec<Instant>,
     mappings: Vec<Vec<usize>>,
     rows: usize,
@@ -76,29 +77,55 @@ impl<'g> ODProblem<'g> {
         if batches.is_empty() {
             return Err(KernelError::InvalidInput("empty observation problem"));
         }
+        Self::prepare(config, batches, None)
+    }
+
+    /// Fit receiver navigation fixes independently of ground-based observations.
+    /// Whitened rows follow receiver input order, then Cartesian component.
+    /// Use this constructor with `fit_lm` or `fit_lm_with_covariance`.
+    pub fn from_gnss(
+        config: PropagationConfig,
+        fixes: &'g crate::measurements::GnssBatch,
+    ) -> Result<Self> {
+        Self::prepare(config, BatchSource::Borrowed(&[]), Some(fixes))
+    }
+
+    fn prepare(
+        config: PropagationConfig,
+        batches: BatchSource<'g>,
+        gnss: Option<&'g crate::measurements::GnssBatch>,
+    ) -> Result<Self> {
+        let schedules: Vec<_> = batches
+            .iter()
+            .map(|b| (b.timestamps(), b.components()))
+            .chain(gnss.map(|b| (b.timestamps(), b.dimension())))
+            .collect();
         let mut epochs = BTreeMap::new();
-        for batch in batches.iter() {
-            for &time in batch.timestamps() {
-                epochs.insert(time, 0);
+        for (times, _) in &schedules {
+            for &t in *times {
+                epochs.insert(t, 0);
             }
         }
-        let timestamps: Vec<_> = epochs.keys().copied().collect();
-        for (index, value) in epochs.values_mut().enumerate() {
-            *value = index;
+        let timestamps = epochs.keys().copied().collect();
+        for (i, idx) in epochs.values_mut().enumerate() {
+            *idx = i;
         }
-        let mappings = batches
+        let mappings = schedules
             .iter()
-            .map(|b| b.timestamps().iter().map(|t| epochs[t]).collect())
+            .map(|(times, _)| times.iter().map(|t| epochs[t]).collect())
             .collect();
-        let rows = batches
+        let rows = schedules
             .iter()
-            .try_fold(0usize, |n, batch| n.checked_add(batch.rows()))
+            .try_fold(0usize, |n, (ts, m)| {
+                n.checked_add(ts.len().checked_mul(*m)?)
+            })
             .ok_or(KernelError::InvalidInput("stacked dimensions overflow"))?;
         rows.checked_mul(config.mode().columns())
             .ok_or(KernelError::InvalidInput("stacked dimensions overflow"))?;
         Ok(Self {
             config,
             batches,
+            gnss,
             timestamps,
             mappings,
             prior: None,
@@ -156,6 +183,7 @@ impl<'g> ODProblem<'g> {
     pub fn config(&self) -> &PropagationConfig {
         &self.config
     }
+    /// Ground-measurement batches. A GNSS-only problem has an empty ground schedule.
     pub fn batches(&self) -> &[PreparedBatch<'g>] {
         &self.batches
     }
@@ -188,6 +216,10 @@ impl<'g> ODProblem<'g> {
             batch.evaluate_mapped_into(&sens, Some(mapping), output, offset, self.rows)?;
             offset += batch.rows();
         }
+        if let Some(fixes) = self.gnss {
+            fixes.evaluate(&sens, &self.mappings[0], output, self.rows)?;
+            offset = fixes.timestamps().len() * fixes.dimension();
+        }
         if let Some((mean, whitening)) = &self.prior {
             for i in 0..mean.len() {
                 output.residual[offset + i] = (0..=i)
@@ -197,6 +229,9 @@ impl<'g> ODProblem<'g> {
                     output.jacobian[(offset + i, j)] = whitening[(i, j)];
                 }
             }
+        }
+        if self.gnss.is_some() {
+            output.check_finite()?;
         }
         Ok(())
     }

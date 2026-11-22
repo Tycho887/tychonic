@@ -62,6 +62,16 @@ pub(super) fn run_lm_with_drag(
         trial.cost = evaluation_cost(&trial.evaluation, rows, columns)?;
         let predicted = predicted_reduction(&step, &gradient, mu)?;
         if !improves(current.cost, trial.cost, predicted) {
+            if stalled_within_tolerance(
+                &scaled,
+                &gradient,
+                current.cost,
+                trial.cost,
+                predicted,
+                settings,
+            ) {
+                return Ok(current.finish(iteration));
+            }
             mu = increase_damping(mu, settings);
             continue;
         }
@@ -254,6 +264,28 @@ fn predicted_reduction(step: &DynVector<f64>, gradient: &DynVector<f64>, mu: f64
     Ok(predicted)
 }
 
+// Nonzero residuals and integration error can leave the trial cost unchanged
+// near the optimum. Apply the requested cost tolerance to both the observed
+// cost change and the maximum improvement of the *undamped* local model.
+fn stalled_within_tolerance(
+    j: &DynMatrix<f64>,
+    gradient: &DynVector<f64>,
+    cost: f64,
+    trial_cost: f64,
+    predicted: f64,
+    settings: &LmSettings<f64>,
+) -> bool {
+    let tolerance = settings.f_tol * (1.0 + cost);
+    if predicted > 2.0 * tolerance || (cost - trial_cost).abs() > tolerance || tolerance <= 0.0 {
+        return false;
+    }
+    let Ok(factor) = (j.transpose() * j).cholesky() else {
+        return false;
+    };
+    let reduction = 0.5 * gradient.dot(&factor.solve(gradient));
+    (0.0..=tolerance).contains(&reduction)
+}
+
 fn improves(cost: f64, trial_cost: f64, predicted: f64) -> bool {
     predicted > 0.0
         && predicted.abs() >= f64::EPSILON * cost.abs()
@@ -279,6 +311,33 @@ fn converged(
 mod tests {
     use super::*;
     use numeris::optim::least_squares_lm_dyn;
+
+    #[test]
+    fn tiny_damped_step_only_converges_when_the_undamped_model_agrees() {
+        let j = DynMatrix::from_rows(1, 1, &[1.0]);
+        let settings = LmSettings::default();
+        let stationary = DynVector::from_slice(&[1e-9]);
+        let far = DynVector::from_slice(&[1.0]);
+        assert!(stalled_within_tolerance(
+            &j,
+            &stationary,
+            10.,
+            10.,
+            1e-20,
+            &settings
+        ));
+        assert!(!stalled_within_tolerance(
+            &j, &far, 10., 10., 1e-20, &settings
+        ));
+        assert!(!stalled_within_tolerance(
+            &j,
+            &stationary,
+            10.,
+            20.,
+            1e-20,
+            &settings
+        ));
+    }
 
     fn rosenbrock(x: &DynVector<f64>, output: &mut Evaluation) -> Result<()> {
         output.resize(2, 2)?;

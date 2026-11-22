@@ -158,26 +158,51 @@ impl NativeOrbitEKF {
         retain_history: bool,
         gate: Option<f64>,
     ) -> PyResult<crate::measurement::Receipts> {
-        let Filter::Drag(filter) = &mut self.inner else {
-            return Err(PyValueError::new_err("requires augmented state"));
-        };
         let batches: Vec<_> = batches.iter().map(|b| &**b).collect();
         Ok(py.detach(|| {
-            crate::measurement::ordered_updates(&batches, |b, row| {
-                let dt = (b.inner.timestamps()[row] - filter.epoch()).as_seconds();
-                let q = tychonic::estimate::white_acceleration_noise::<7>(
-                    dt,
-                    &Vector::from_array([acceleration; 3]),
-                    bias,
-                )
-                .map_err(kernel_error)?;
-                let (_, nis, accepted) = observe_row(filter, &b.inner, row, &q, gate)?;
+            with_filter!(
+                &mut self.inner,
+                filter,
+                update_ground(filter, &batches, acceleration, bias, retain_history, gate)
+            )
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_gnss(
+        &mut self,
+        py: Python<'_>,
+        batch: &crate::gnss::NativeGnssBatch,
+        row: usize,
+        acceleration: f64,
+        bias: f64,
+        retain_history: bool,
+        gate: Option<f64>,
+    ) -> PyResult<ReadingUpdate> {
+        py.detach(|| {
+            with_filter!(&mut self.inner, filter, {
+                let time = *batch
+                    .inner
+                    .timestamps()
+                    .get(row)
+                    .ok_or_else(|| PyValueError::new_err("GNSS row out of range"))?;
+                let q = process_noise(filter, time, acceleration, bias)?;
+                let options = UpdateOptions { gate };
+                let result = if batch.inner.dimension() == 3 {
+                    let z = batch.inner.observation::<3>(row).map_err(kernel_error)?;
+                    let u = filter.observe(&z, Some(&q), options).map_err(ekf_error)?;
+                    (u.innovation.as_slice().to_vec(), u.nis, u.accepted)
+                } else {
+                    let z = batch.inner.observation::<6>(row).map_err(kernel_error)?;
+                    let u = filter.observe(&z, Some(&q), options).map_err(ekf_error)?;
+                    (u.innovation.as_slice().to_vec(), u.nis, u.accepted)
+                };
                 if !retain_history {
                     filter.discard_history();
                 }
-                Ok((nis, accepted))
+                Ok(result)
             })
-        }))
+        })
     }
 
     fn saved_steps(&self) -> Vec<SavedStep> {
@@ -294,6 +319,39 @@ impl NativeOrbitEKF {
             )
         })
     }
+}
+
+fn process_noise<const N: usize>(
+    filter: &OrbitEkf<N>,
+    time: Instant,
+    acceleration: f64,
+    bias: f64,
+) -> PyResult<Matrix<f64, N, N>> {
+    let dt = (time - filter.epoch()).as_seconds();
+    tychonic::estimate::white_acceleration_noise::<N>(
+        dt,
+        &Vector::from_array([acceleration; 3]),
+        bias,
+    )
+    .map_err(kernel_error)
+}
+
+fn update_ground<const N: usize>(
+    filter: &mut OrbitEkf<N>,
+    batches: &[&NativeBatch],
+    acceleration: f64,
+    bias: f64,
+    retain_history: bool,
+    gate: Option<f64>,
+) -> crate::measurement::Receipts {
+    crate::measurement::ordered_updates(batches, |b, row| {
+        let q = process_noise(filter, b.inner.timestamps()[row], acceleration, bias)?;
+        let (_, nis, accepted) = observe_row(filter, &b.inner, row, &q, gate)?;
+        if !retain_history {
+            filter.discard_history();
+        }
+        Ok((nis, accepted))
+    })
 }
 
 fn smoothed<const N: usize>(filter: &OrbitEkf<N>) -> PyResult<History> {

@@ -1,5 +1,7 @@
 //! Calibrated batch fitting and deterministic ephemeris export.
-use crate::{common::*, config::NativePropagation, measurement::NativeBatch};
+use crate::{
+    common::*, config::NativePropagation, gnss::NativeGnssBatch, measurement::NativeBatch,
+};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use tychonic::{
     kernels::initial_state_from_tle,
@@ -50,7 +52,7 @@ pub(crate) fn lm_settings(iterations: Option<usize>, tolerances: LmTolerances) -
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(batches, config, guess, covariance, options, prior=None))]
+#[pyo3(signature=(batches, config, guess, covariance, options, prior=None, gnss=None))]
 pub fn calibrated(
     py: Python<'_>,
     batches: Vec<PyRef<'_, NativeBatch>>,
@@ -59,6 +61,7 @@ pub fn calibrated(
     covariance: bool,
     options: (Option<usize>, Option<f64>, Option<f64>, Option<f64>),
     prior: Option<(Vec<f64>, Rows)>,
+    gnss: Option<&NativeGnssBatch>,
 ) -> PyResult<Fit> {
     let config = config.build()?;
     let batches: Vec<_> = batches.iter().map(|b| &**b).collect();
@@ -67,55 +70,85 @@ pub fn calibrated(
             .into_iter()
             .map(NativeBatch::borrow_batch)
             .collect::<PyResult<Vec<_>>>()?;
-        let mut problem = ODProblem::new(config, batches).map_err(kernel_error)?;
-        if let Some((mean, p)) = prior {
-            let n = mean.len();
-            if p.len() != n || p.iter().any(|r| r.len() != n) {
-                return Err(PyValueError::new_err("prior covariance dimensions"));
+        let problem = match gnss {
+            Some(fixes) if batches.is_empty() => ODProblem::from_gnss(config, &fixes.inner),
+            Some(_) => {
+                return Err(PyValueError::new_err(
+                    "GNSS batch fitting requires GNSS-only data",
+                ));
             }
-            problem = problem
-                .with_prior(
-                    DynVector::from_vec(mean),
-                    &DynMatrix::from_fn(n, n, |i, j| p[i][j]),
-                )
-                .map_err(kernel_error)?;
+            None => ODProblem::new(config, batches),
         }
-        let settings = lm_settings(options.0, (options.1, options.2, options.3));
+        .map_err(kernel_error)?;
+        let problem = add_fit_prior(problem, prior)?;
+        // GNSS measures the propagated Cartesian coordinates directly. Below
+        // this relative cost change, adaptive propagation can dominate the RSS
+        // improvement even with metre-level fix noise.
+        let cost_tolerance = options.3.or(gnss.map(|_| 1e-8));
+        let settings = lm_settings(options.0, (options.1, options.2, cost_tolerance));
         let guess = DynVector::from_vec(guess);
-        let epoch = problem
-            .timestamps()
-            .last()
-            .ok_or_else(|| PyValueError::new_err("empty observations"))?
-            .as_rfc3339();
-        if covariance {
-            let fit = optim::fit_lm_with_covariance(&problem, &guess, None, &settings)
-                .map_err(covariance_error)?;
-            Ok((
-                fit.parameters.as_slice().to_vec(),
-                Some(rows(&fit.covariance)),
-                fit.rss,
-                fit.iterations,
-                Some(fit.rank),
-                Some(if problem.uses_weighted_prior() {
-                    "gaussian_posterior".to_owned()
-                } else {
-                    fit.covariance_method.to_string()
-                }),
-                epoch,
-            ))
-        } else {
-            let fit = optim::fit_lm(&problem, &guess, None, &settings).map_err(fit_error)?;
-            Ok((
-                fit.parameters.as_slice().to_vec(),
-                None,
-                fit.rss,
-                fit.iterations,
-                None,
-                None,
-                epoch,
-            ))
-        }
+        solve_calibrated(&problem, &guess, &settings, covariance)
     })
+}
+
+fn add_fit_prior(
+    problem: ODProblem<'_>,
+    prior: Option<(Vec<f64>, Rows)>,
+) -> PyResult<ODProblem<'_>> {
+    let Some((mean, p)) = prior else {
+        return Ok(problem);
+    };
+    let n = mean.len();
+    if p.len() != n || p.iter().any(|r| r.len() != n) {
+        return Err(PyValueError::new_err("prior covariance dimensions"));
+    }
+    problem
+        .with_prior(
+            DynVector::from_vec(mean),
+            &DynMatrix::from_fn(n, n, |i, j| p[i][j]),
+        )
+        .map_err(kernel_error)
+}
+
+fn solve_calibrated(
+    problem: &ODProblem<'_>,
+    guess: &DynVector<f64>,
+    settings: &LmSettings<f64>,
+    covariance: bool,
+) -> PyResult<Fit> {
+    let epoch = problem
+        .timestamps()
+        .last()
+        .ok_or_else(|| PyValueError::new_err("empty observations"))?
+        .as_rfc3339();
+    if covariance {
+        let fit = optim::fit_lm_with_covariance(problem, guess, None, settings)
+            .map_err(covariance_error)?;
+        Ok((
+            fit.parameters.as_slice().to_vec(),
+            Some(rows(&fit.covariance)),
+            fit.rss,
+            fit.iterations,
+            Some(fit.rank),
+            Some(if problem.uses_weighted_prior() {
+                "gaussian_posterior".to_owned()
+            } else {
+                fit.covariance_method.to_string()
+            }),
+            epoch,
+        ))
+    } else {
+        let fit = optim::fit_lm(problem, guess, None, settings).map_err(fit_error)?;
+        Ok((
+            fit.parameters.as_slice().to_vec(),
+            None,
+            fit.rss,
+            fit.iterations,
+            None,
+            None,
+            epoch,
+        ))
+    }
 }
 
 #[pyfunction]
@@ -209,22 +242,26 @@ fn fit_mean_elements(
             .iter()
             .map(|v| std::array::from_fn(|i| v[i]))
             .collect();
-        let (tle, result) = TLE::fit_from_states(&states, &epochs, config.inner.reference_epoch())
-            .map_err(|e| SolverError::new_err(e.to_string()))?;
-        if !result.best_norm.is_finite()
-            || matches!(
-                result.status,
-                tychonic::satkit::tle::TleFitStatus::MaxIterations
-                    | tychonic::satkit::tle::TleFitStatus::DampingSaturated
-            )
-        {
-            return Err(SolverError::new_err(format!(
-                "mean-element fit failed: {} after {} iterations (residual norm {:.3e} m)",
-                result.status, result.n_iter, result.best_norm
-            )));
-        }
-        Ok(tle)
+        fit_sampled(&states, &epochs, config.inner.reference_epoch())
     })
+}
+
+fn fit_sampled(states: &[[f64; 6]], epochs: &[Instant], at: Instant) -> PyResult<TLE> {
+    let (tle, result) = TLE::fit_from_states(states, epochs, at)
+        .map_err(|e| SolverError::new_err(e.to_string()))?;
+    if !result.best_norm.is_finite()
+        || matches!(
+            result.status,
+            tychonic::satkit::tle::TleFitStatus::MaxIterations
+                | tychonic::satkit::tle::TleFitStatus::DampingSaturated
+        )
+    {
+        return Err(SolverError::new_err(format!(
+            "mean-element fit failed: {} after {} iterations (residual norm {:.3e} m)",
+            result.status, result.n_iter, result.best_norm
+        )));
+    }
+    Ok(tle)
 }
 
 #[pyfunction]
@@ -260,6 +297,10 @@ pub fn fitted_tle(
 ) -> PyResult<[String; 2]> {
     let fit = fit_mean_elements(py, config, x, epochs)?;
     let omm = identified_omm(&fit, norad_catalog_id, international_designator);
+    serialize_tle(&omm)
+}
+
+fn serialize_tle(omm: &OMM) -> PyResult<[String; 2]> {
     let tle = omm.to_tle();
     // Satkit clears fields it cannot convert. A TLE must retain the supplied identity.
     if tle.intl_desig.len() > 8 || OMM::from_tle(&tle).object_id != omm.object_id {
@@ -289,4 +330,75 @@ pub fn fitted_omm(
     let fit = fit_mean_elements(py, config, x, epochs)?;
     let omm = identified_omm(&fit, norad_catalog_id, international_designator);
     serde_json::to_string(&omm).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature=(states, epochs, at, product, catalog_id=None, designator=None))]
+pub fn arc_elements(
+    py: Python<'_>,
+    states: Vec<[f64; 6]>,
+    epochs: Vec<String>,
+    at: &str,
+    product: &str,
+    catalog_id: Option<u32>,
+    designator: Option<String>,
+) -> PyResult<Vec<String>> {
+    let epochs = times(epochs)?;
+    let at = instant(at)?;
+    let fit = py.detach(|| fit_sampled(&states, &epochs, at))?;
+    let omm = identified_omm(&fit, catalog_id, designator);
+    match product {
+        "tle" => Ok(serialize_tle(&omm)?.to_vec()),
+        "omm" => Ok(vec![
+            serde_json::to_string(&omm).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        ]),
+        _ => Err(PyValueError::new_err("unknown mean-element product")),
+    }
+}
+
+type SampledArc = (Vec<[f64; 6]>, Vec<Rows>);
+
+#[pyfunction]
+pub fn arc_with_covariance(
+    py: Python<'_>,
+    config: &NativePropagation,
+    x: Vec<f64>,
+    epochs: Vec<String>,
+    covariance: Rows,
+) -> PyResult<SampledArc> {
+    let epochs = times(epochs)?;
+    let n = x.len();
+    if covariance.len() != n
+        || covariance
+            .iter()
+            .any(|r| r.len() != n || !r.iter().all(|v| v.is_finite()))
+    {
+        return Err(PyValueError::new_err(
+            "invalid orbital parameter covariance",
+        ));
+    }
+    let p = DynMatrix::from_fn(n, n, |i, j| covariance[i][j]);
+    py.detach(|| {
+        let sample = config
+            .inner
+            .sample(&DynVector::from_vec(x), &epochs)
+            .map_err(kernel_error)?;
+        let mut states = Vec::with_capacity(epochs.len());
+        let mut covariances = Vec::with_capacity(epochs.len());
+        for row in sample.iter_rows() {
+            let f = DynMatrix::from_fn(6, n, |i, j| {
+                if j < 6 {
+                    row.stm[(i, j)]
+                } else {
+                    row.state_dcd.map_or(0.0, |d| d[i])
+                }
+            });
+            let transported = &f * &p * f.transpose();
+            states.push(std::array::from_fn(|i| row.state[i]));
+            covariances.push(rows(&DynMatrix::from_fn(6, 6, |i, j| {
+                (transported[(i, j)] + transported[(j, i)]) * 0.5
+            })));
+        }
+        Ok((states, covariances))
+    })
 }

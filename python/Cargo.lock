@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "tychonic"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "numeris",
  "ripopt",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "tychonic-python"
-version = "0.2.3-rc.4"
+version = "0.2.5"
 dependencies = [
  "numpy",
  "pyo3",

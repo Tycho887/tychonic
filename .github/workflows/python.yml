@@ -68,6 +68,9 @@ jobs:
       - run: python python/examples/fit_and_fuse.py
         env:
           SATKIT_OFFLINE: '1'
+      - run: python python/examples/verify_gnss.py "$RUNNER_TEMP/gnss-verification"
+        env:
+          SATKIT_OFFLINE: '1'
       - run: python python/examples/tca_correction.py
         env:
           SATKIT_OFFLINE: '1'

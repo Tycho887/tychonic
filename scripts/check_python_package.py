@@ -13,7 +13,13 @@ def contents(path):
             names = set(archive.namelist())
         return (
             names,
-            {"tychonic/api.py", "tychonic/py.typed"},
+            {
+                "tychonic/api.py",
+                "tychonic/gnss.py",
+                "tychonic/verification.py",
+                "tychonic/_oem.py",
+                "tychonic/py.typed",
+            },
             any(n.startswith("tychonic/_native.") and n.endswith(".so") for n in names),
         )
     with tarfile.open(path) as archive:
@@ -21,6 +27,10 @@ def contents(path):
     required = {
         "Cargo.toml",
         "src/lib.rs",
+        "src/measurements/gnss.rs",
+        "python/src/gnss.rs",
+        "python/examples/verify_gnss.py",
+        "python/tests/test_gnss_verification.py",
         "src/optim/constrained/solver.rs",
         "tests/support/constrained.rs",
         "python/Cargo.lock",

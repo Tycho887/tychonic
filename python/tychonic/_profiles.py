@@ -27,7 +27,8 @@ def _calibrated(problem, config, guess):
     p = problem.profile
     prior = problem.weighted_prior
     args = None if prior is None else (prior._parameters(p.fit_drag), prior.covariance)
-    batches = [api._batch(b) for b in problem.data.batches]
+    gnss = isinstance(problem.data, api.GnssFixBatch)
+    batches = [] if gnss else [api._batch(b) for b in problem.data.batches]
     try:
         x, cov, rss, it, rank, method, epoch = _native.calibrated(
             batches,
@@ -41,6 +42,7 @@ def _calibrated(problem, config, guess):
                 p.cost_tolerance,
             ),
             args,
+            problem.data._native_batch if gnss else None,
         )
     except _native.RankFailure as error:
         raise api.RankDeficientError(*error.args) from error

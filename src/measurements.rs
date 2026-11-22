@@ -14,7 +14,9 @@ use crate::optim::{
 use numeris::{DynMatrix, DynVector, Matrix, Vector, dynmatrix::DynCholesky, optim::LmSettings};
 use satkit::Instant;
 
+pub mod gnss;
 mod rf;
+pub use gnss::{FixFrame, GnssBatch};
 pub use rf::{GaussianPrior, RfBuilder, RfPriors};
 
 /// Six-component GCRF orbit filter with fixed drag.

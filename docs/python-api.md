@@ -257,13 +257,13 @@ Read these fields on the result of `solve()`. The two empty mappings shown above
 
 ```text
 tc.EnsembleFilter.ekf(*, force_model, noise=OrbitProcessNoise(), gate=None,
-                      retain_history=False) -> OrbitEKFCatalogue
+                      retain_history=False, estimate_doppler_bias=True) -> OrbitEKFCatalogue
 tc.EnsembleFilter.tle_epoch_ukf(*, noise, gate=None) -> TleEpochUKFCatalogue
 tc.OrbitProcessNoise(*, acceleration_psd_m2_s3=0.0, bias_psd_hz2_s=0.0)
 tc.TleProcessNoise(*, offset_psd_s2_s, bias_psd_hz2_s, max_offset_sigma_s, max_bias_sigma_hz)
 ```
 
-Use the factories on the abstract `EnsembleFilter` to create an empty catalogue. `ekf` takes a `ForceModel` and tracks a Cartesian orbit plus a Doppler bias per spacecraft. `OrbitProcessNoise` gives the common white-acceleration power spectral density per axis (m²/s³) and the independent bias random-walk rate (Hz²/s). Set `retain_history=True` to enable smoothing.
+Use the factories on the abstract `EnsembleFilter` to create an empty catalogue. `ekf` takes a `ForceModel` and tracks a Cartesian orbit and, by default, a Doppler bias per spacecraft. `OrbitProcessNoise` gives the common white-acceleration power spectral density per axis (m²/s³) and the independent bias random-walk rate (Hz²/s). Set `retain_history=True` to enable smoothing.
 
 `tle_epoch_ukf` tracks an epoch offset and Doppler bias against a reference TLE. `TleProcessNoise` gives their random-walk rates in s²/s and Hz²/s and positive caps on their marginal standard deviations in s and Hz. For both factories, `gate` is a nonnegative normalized innovation squared (NIS) threshold. `None` disables gating.
 
@@ -280,13 +280,13 @@ Use the factories on the abstract `EnsembleFilter` to create an empty catalogue.
 ### OrbitEKFCatalogue
 
 ```text
-tc.OrbitEKFCatalogue(*, force_model, noise, gate=None, retain_history=False)
+tc.OrbitEKFCatalogue(*, force_model, noise, gate=None, retain_history=False, estimate_doppler_bias=True)
 catalogue.add_spacecraft(spacecraft_id, initial, *, bias_prior_hz=None,
                          last_contributing_epoch=None) -> None
 catalogue.smooth(spacecraft_id) -> tuple[SmoothedStep, ...]
 ```
 
-Direct construction takes the same settings as `EnsembleFilter.ekf`, with an explicit `OrbitProcessNoise`. Seed the UUID with a covariance-bearing `StateEstimate`. When the seed has a bias, its cross-covariances are retained. Otherwise supply an independent `GaussianPrior` in Hz via `bias_prior_hz`. A fitted drag value becomes that object's fixed propagation drag. Pass the fit's `last_contributing_epoch` to carry forward its evidence time. With retained history, `smooth` returns chronological RTS-smoothed (Rauch–Tung–Striebel) estimates for the UUID, including the prior epoch. See also the [shared catalogue methods](#ensemblefilter).
+Direct construction takes the same settings as `EnsembleFilter.ekf`, with an explicit `OrbitProcessNoise`. Seed the UUID with a covariance-bearing `StateEstimate`. With bias estimation enabled, a seed bias retains its cross-covariances. For a new bias supply an independent `GaussianPrior` in Hz via `bias_prior_hz`. A fitted drag value becomes that object's fixed propagation drag. Pass the fit's `last_contributing_epoch` to carry forward its evidence time. With retained history, `smooth` returns chronological RTS-smoothed (Rauch–Tung–Striebel) estimates for the UUID, including the prior epoch. See also the [shared catalogue methods](#ensemblefilter).
 
 For a batch-to-live handoff, take `history` and `next_contact` from the same spacecraft and choose an `output_epoch` between the historical and incoming readings. Here `seed` is a Cartesian estimate, `forces` is a force model, and `profile` is a calibrated LM profile with covariance enabled.
 
@@ -319,7 +319,8 @@ Direct construction takes the same settings as `EnsembleFilter.tle_epoch_ukf`. S
 
 ```text
 tc.ReadingRef(contact_id, antenna_id, observation_id, epoch)
-tc.FilterUpdate(batch_index, row_index, reading, accepted, normalized_innovation_squared)
+tc.GnssReadingRef(spacecraft_id, observation_id, epoch)
+tc.FilterUpdate(batch_index, row_index, reading, accepted, normalized_innovation_squared, innovation=None)
 tc.FilterCheckpoint(*, version, kind, spacecraft_id, estimate_epoch, last_contributing_epoch,
                     last_processed_reading, last_accepted_observation, payload)
 tc.SmoothedStep(estimate, readings)
@@ -393,3 +394,44 @@ A `SearchAction` specifies the commanded azimuth and elevation in radians and th
 | `CovarianceError(*args)` | A `FitError` raised when the requested covariance is unavailable. |
 | `RankDeficientError(rank, parameters)` | A `CovarianceError` carrying the rank of the whitened system and number of fitted parameters. Inspect `.rank` and `.parameters` on the exception. |
 | `tc.__version__`, `tc.__core_version__` | Version strings for the Python package and the linked Rust core, respectively. |
+
+## GNSS reference orbits and residuals (0.2.5)
+
+`GnssFixBatch(spacecraft_id=..., epochs=..., fix_ids=..., frame=..., position_m=..., velocity_m_s=..., covariance=...)` takes one spacecraft's navigation fixes. Specify `GCRF` or `ITRF`. In ITRF, velocity is the time derivative observed in the rotating frame. Supply an N×3 position array and optionally an N×3 velocity array. The absolute covariance follows x, y, z, then vx, vy, vz in the declared frame, with either one shared positive-definite matrix or one per epoch. Full within-fix correlations are supported. Both fits assume independent errors between fixes. Use stable, unique string fix IDs within a batch. `from_gps_week_seconds(weeks, seconds_of_week, **fields)` accepts full GPS week numbers. Normalization uses Satkit's Earth orientation data and carries the velocity sweep into the state and covariance.
+
+Pass a fix batch directly as the data argument to `ODProblem` with `CalibratedLM()` for a GNSS reference fit. For GNSS, an omitted `cost_tolerance` selects `1e-8` to accommodate numerical propagation error near the minimum of a nonzero residual sum of squares. An explicit tolerance overrides it. Its `FitResult` reports the same physical covariance, rank and prior information as calibrated ground fits. Use separate GNSS and ground fits to compare independent products.
+
+```python
+gnss_fit = tc.ODProblem(
+    fixes, initial_guess=seed, force_model=forces, profile=tc.CalibratedLM()
+).solve()
+ekf = tc.EnsembleFilter.ekf(
+    force_model=forces, estimate_doppler_bias=False, retain_history=True,
+    noise=tc.OrbitProcessNoise(acceleration_psd_m2_s3=1e-8),
+)
+ekf.add_spacecraft(fixes.spacecraft_id, independent_prior)
+updates = ekf.update_gnss(fixes)
+reference = tc.EstimateArc.from_smoothed(ekf.smooth(fixes.spacecraft_id))
+reference.write_oem("gnss.oem", object_name=name, object_id=designator, originator=agency)
+```
+
+The orbit EKF also accepts interleaved calls to `update(tracking_data)` and `update_gnss(fixes)` on one entry. Supply calls chronologically. Within a fix batch the filter sorts stably by epoch, preserves original row indices, and applies process noise once per elapsed interval. The usual seven-state catalogue estimates additive Doppler bias. The six-state option takes an orbital covariance and zero bias process noise. Supply a covariance-bearing prior at or before the first fix and consume each fix once. A gated fix retains its prediction and forward innovation. Orbit checkpoint version 2 stores GNSS reading identities and innovation vectors and restores version 1 RF checkpoints in bias-enabled catalogues.
+
+### Saving and comparing trajectories
+
+`estimate.to_arc(epochs, force_model=forces)` samples one fitted orbit, transporting its covariance and any estimated drag cross terms. `EstimateArc.from_smoothed(steps)` uses the RTS samples at their original epochs. An arc exposes strictly increasing UTC `epochs`, an N×6 GCRF `states_si` array, and a `covariances` mapping keyed by epoch. `arc.to_omm(...)` and `arc.to_tle(...)` fit the stored samples. Pass the usual identifiers and optionally `at=` for an in-arc mean-element epoch. The default epoch is the sample nearest the time midpoint.
+
+`EstimateArc.from_oem(path)` reads Tychonic's single-segment Earth/GCRF/UTC KVN OEM 2.0 products, including sparse or off-grid orbital covariances. `arc.write_oem(path, **metadata)` preserves the loaded identifiers. `StateEstimate.from_oem(path, at=epoch)` and `arc.at(epoch)` return an orbital estimate. Between samples the state uses cubic Hermite interpolation of position and velocity. Covariance is available only at a stored covariance epoch. OEM files store orbital states and marginal covariances. Use catalogue checkpoints for estimator state and history.
+
+```python
+reference = tc.EstimateArc.from_oem("gnss.oem")
+candidate = rf_fit.estimate.to_arc(reference.epochs, force_model=forces)
+diff = candidate - reference
+print(diff.statistics()["position_m"]["rms_3d"])
+diff.to_csv("rf-minus-gnss.csv")
+fixes.residuals_against(reference, updates=updates).to_csv("fix-residuals.csv")
+```
+
+Subtracting two states requires a shared epoch and yields one differential row. Subtracting two arcs requires identical grids. For other grids, `candidate.difference(reference, align="reference_to_candidate")` compares on candidate epochs within reference coverage, interpolates the reference, flags those rows and returns omitted candidate epochs in `excluded_epochs`. Every difference is candidate minus reference in SI. RTN projects both inertial differences on the reference radial, transverse and orbit-normal axes. Statistics give equal weight to each sample and include signed component means, component RMS, RMS of 3D norms, and maximum norm with its epoch.
+
+`fixes.residuals_against(arc)` returns GCRF observed-minus-estimated residuals at the original fix epochs in input order. Coverage of every requested fix is required. Optional `updates=` adds pre-update innovations, NIS and acceptance flags to the exported table. Position-only fixes have three components. Differential and residual objects support CSV and optional Polars tables. Run the [synthetic verification example](../python/examples/verify_gnss.py) with an output directory to reproduce both product types.

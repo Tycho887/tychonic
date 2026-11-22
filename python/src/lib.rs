@@ -3,6 +3,7 @@
 
 mod common;
 mod config;
+mod gnss;
 mod measurement;
 mod mpc;
 mod orbit;
@@ -23,6 +24,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_types(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<config::NativePropagation>()?;
     module.add_class::<measurement::NativeBatch>()?;
+    module.add_class::<gnss::NativeGnssBatch>()?;
     module.add_class::<orbit::NativeOrbitEKF>()?;
     module.add_class::<tca::NativeTcaUKF>()?;
     module.add_class::<mpc::NativeBCMPC>()?;
@@ -39,6 +41,9 @@ fn register_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(solve::transport, module)?)?;
     module.add_function(wrap_pyfunction!(solve::tle_seed, module)?)?;
     module.add_function(wrap_pyfunction!(solve::arc, module)?)?;
+    module.add_function(wrap_pyfunction!(solve::arc_elements, module)?)?;
+    module.add_function(wrap_pyfunction!(solve::arc_with_covariance, module)?)?;
+    module.add_function(wrap_pyfunction!(gnss::gps_epoch, module)?)?;
     module.add_function(wrap_pyfunction!(solve::mean_elements, module)?)?;
     module.add_function(wrap_pyfunction!(solve::fitted_tle, module)?)?;
     module.add_function(wrap_pyfunction!(solve::fitted_omm, module)?)?;

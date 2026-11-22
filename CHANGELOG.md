@@ -1,5 +1,12 @@
 # Changelog
 
+## Python 0.2.5 and Rust 0.10.2
+
+- Add calibrated GNSS position and velocity fixes to batch OD and the shared orbit EKF/RTS, with absolute covariance, gating and per-fix diagnostics.
+- Add sampled orbit OEM round trips, GCRF/RTN differentials, and GNSS residual tables. [Verification API](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
+- Calibrated GNSS fits default to a relative cost tolerance of `1e-8`. LM can terminate a stalled fit when both the observed change and the maximum undamped linearized improvement satisfy the requested cost tolerance.
+- Orbit catalogue checkpoints now store the selected bias mode and GNSS reading history. Existing version 1 RF checkpoints can be restored.
+
 ## Python 0.2.3rc4
 
 - `ContactBiasFit` accepts independent gradient, step and cost tolerances. Each omitted tolerance uses its native LM default. The contact solver factors the projected Jacobian to return an exactly symmetric residual-scaled Schur covariance for EKF initialization.

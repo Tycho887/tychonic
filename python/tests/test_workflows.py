@@ -367,6 +367,9 @@ def test_mean_elements_exports(reference, offset_s):
     assert float(omm["MEAN_MOTION"]) > 0
     assert omm["TIME_SYSTEM"] == "UTC"
     assert omm["EPOCH"] == start.strftime("%Y-%m-%dT%H:%M:%S.%f")
+    arc = seed.to_arc(epochs, force_model=FORCES)
+    assert arc.to_tle(at=epoch, **options) == exported
+    assert arc.to_omm(**options) == omm
     parsed = satkit.TLE.from_lines(exported)[0].to_omm()
     for product in (omm, parsed):
         assert product["NORAD_CAT_ID"] == (25544 if options else 0)

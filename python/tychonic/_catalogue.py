@@ -1,4 +1,4 @@
-"""Per-object filter ownership, durable reading identities and checkpoint v1."""
+"""Per-object filter ownership, durable reading identities and versioned checkpoints."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ class _Entry:
     native: object
     model: object
     evidence: str | None
-    processed: api.ReadingRef | None = None
-    accepted: api.ReadingRef | None = None
+    processed: api.ReadingRef | api.GnssReadingRef | None = None
+    accepted: api.ReadingRef | api.GnssReadingRef | None = None
     readings: dict = field(default_factory=dict)
     lock: RLock = field(default_factory=RLock)
 
@@ -58,6 +58,25 @@ def add_orbit(cat, key, initial, prior, evidence):
     model = cat.force_model
     if initial.drag_m2_kg is not None:
         model = replace(model, fixed_drag_m2_kg=initial.drag_m2_kg)
+    if cat.estimate_doppler_bias:
+        x, p = _bias_state(initial, prior)
+    else:
+        if (
+            prior is not None
+            or initial.doppler_bias_hz is not None
+            or cat.noise.bias_psd_hz2_s
+        ):
+            raise ValueError(
+                "six-state EKF requires an orbital prior and zero bias noise"
+            )
+        x, p = initial._parameters(), np.asarray(initial.covariance)[:6, :6]
+    native = _native.NativeOrbitEKF(
+        x, p, model._config(initial.epoch), cat.estimate_doppler_bias
+    )
+    _insert(cat, key, _Entry(native, model, evidence))
+
+
+def _bias_state(initial, prior):
     x = np.empty(7)
     x[:6] = initial._parameters()
     if initial.doppler_bias_hz is None:
@@ -65,7 +84,7 @@ def add_orbit(cat, key, initial, prior, evidence):
             raise ValueError("a positive independent Doppler bias prior is required")
         x[6] = prior.mean
         p = np.zeros((7, 7))
-        p[:6, :6] = initial.covariance[:6, :6]
+        p[:6, :6] = np.asarray(initial.covariance)[:6, :6]
         p[6, 6] = prior.sigma**2
     else:
         if prior is not None:
@@ -73,8 +92,7 @@ def add_orbit(cat, key, initial, prior, evidence):
         x[6] = initial.doppler_bias_hz
         axes = [0, 1, 2, 3, 4, 5, len(initial.covariance) - 1]
         p = np.asarray(initial.covariance)[np.ix_(axes, axes)]
-    native = _native.NativeOrbitEKF(x, p, model._config(initial.epoch), True)
-    _insert(cat, key, _Entry(native, model, evidence))
+    return x, p
 
 
 def add_tle(cat, key, initial):
@@ -94,7 +112,11 @@ def _is_orbit(cat):
 def _orbit(x, p, epoch):
     x = np.array(x)
     return api.StateEstimate(
-        epoch, x[:3], x[3:6], doppler_bias_hz=x[6], covariance=np.array(p)
+        epoch,
+        x[:3],
+        x[3:6],
+        doppler_bias_hz=x[6] if len(x) == 7 else None,
+        covariance=np.array(p),
     )
 
 
@@ -152,6 +174,35 @@ def _record(cat, entry, data, receipt):
         epoch,
     )
     event = api.FilterUpdate(index, row, reading, accepted, nis)
+    return _record_event(cat, entry, event)
+
+
+def update_gnss(cat, fixes):
+    with _locked_entry(cat, fixes.spacecraft_id) as entry:
+        updates = []
+        for row in sorted(range(len(fixes.epochs)), key=fixes.epochs.__getitem__):
+            try:
+                innovation, nis, accepted = entry.native.observe_gnss(
+                    fixes._native_batch,
+                    row,
+                    cat.noise.acceleration_psd_m2_s3,
+                    cat.noise.bias_psd_hz2_s,
+                    cat.retain_history,
+                    cat.gate,
+                )
+            except (ValueError, _native.TychonicError) as error:
+                error.last_processed_reading = entry.processed
+                raise
+            reading = api.GnssReadingRef(
+                fixes.spacecraft_id, fixes.fix_ids[row], fixes.epochs[row]
+            )
+            event = api.FilterUpdate(0, row, reading, accepted, nis, tuple(innovation))
+            updates.append(_record_event(cat, entry, event))
+        return tuple(updates)
+
+
+def _record_event(cat, entry, event):
+    reading, accepted, epoch = event.reading, event.accepted, event.reading.epoch
     entry.processed = reading
     if accepted:
         entry.accepted = reading
@@ -173,7 +224,7 @@ def predict(cat, epoch, ids):
                     dt,
                     [cat.noise.acceleration_psd_m2_s3] * 3,
                     cat.noise.bias_psd_hz2_s,
-                    True,
+                    cat.estimate_doppler_bias,
                 )
                 entry.native.predict_to(epoch, np.array(q))
                 if not cat.retain_history:
@@ -216,7 +267,9 @@ def _settings(cat):
     settings = {"noise": asdict(cat.noise), "gate": cat.gate}
     if _is_orbit(cat):
         settings.update(
-            force_model=asdict(cat.force_model), retain_history=cat.retain_history
+            force_model=asdict(cat.force_model),
+            retain_history=cat.retain_history,
+            estimate_doppler_bias=cat.estimate_doppler_bias,
         )
     return settings
 
@@ -238,7 +291,7 @@ def checkpoint(cat, key):
                 },
             )
         return api.FilterCheckpoint(
-            version=1,
+            version=2 if _is_orbit(cat) else 1,
             kind="orbit_ekf" if _is_orbit(cat) else "tle_epoch_ukf",
             spacecraft_id=key,
             estimate_epoch=epoch,
@@ -251,17 +304,33 @@ def checkpoint(cat, key):
 
 def _event(value):
     reading = value["reading"]
-    reading = api.ReadingRef(**{**reading, "contact_id": UUID(reading["contact_id"])})
+    if "spacecraft_id" in reading:
+        reading = api.GnssReadingRef(
+            **{**reading, "spacecraft_id": UUID(reading["spacecraft_id"])}
+        )
+        value = {**value, "innovation": tuple(value["innovation"])}
+    else:
+        reading = api.ReadingRef(
+            **{**reading, "contact_id": UUID(reading["contact_id"])}
+        )
     return api.FilterUpdate(**{**value, "reading": reading})
 
 
-def restore(cat, checkpoint):
+def _checkpoint_payload(cat, checkpoint):
     kind = "orbit_ekf" if _is_orbit(cat) else "tle_epoch_ukf"
-    if checkpoint.version != 1 or checkpoint.kind != kind:
+    versions = (1, 2) if _is_orbit(cat) else (1,)
+    if checkpoint.version not in versions or checkpoint.kind != kind:
         raise ValueError("incompatible checkpoint version or filter kind")
     payload = json.loads(checkpoint.payload)
+    if checkpoint.version == 1 and _is_orbit(cat):
+        payload["settings"].setdefault("estimate_doppler_bias", True)
     if payload["settings"] != _settings(cat):
         raise ValueError("checkpoint settings differ from catalogue settings")
+    return payload
+
+
+def restore(cat, checkpoint):
+    payload = _checkpoint_payload(cat, checkpoint)
     x, p, epoch = (
         np.array(payload["x"]),
         np.array(payload["p"]),
@@ -286,7 +355,9 @@ def restore(cat, checkpoint):
 def _restore_native(cat, payload, x, p, epoch):
     if _is_orbit(cat):
         model = api.ForceModel(**payload["model"])
-        native = _native.NativeOrbitEKF(x, p, model._config(epoch), True)
+        native = _native.NativeOrbitEKF(
+            x, p, model._config(epoch), cat.estimate_doppler_bias
+        )
     else:
         model = tuple(payload["model"])
         native = api.TleCorrection(
