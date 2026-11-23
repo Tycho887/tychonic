@@ -1,4 +1,7 @@
 //! Variable projection for per-contact constant range-rate biases.
+mod robust;
+pub use robust::{RobustContactFit, fit_robust_contacts};
+
 use super::{CovarianceError, FitError, ODProblem, parameter_covariance, run_lm};
 use crate::kernels::{
     Evaluation, GroundStation, KernelError, MeasurementNoise, PreparedBatch, PreparedGeometry,
@@ -235,6 +238,64 @@ impl ContactBiasMap {
     }
 }
 
+fn contact_batches(
+    range_rates: &[ContactRangeRate],
+    sigmas: &[f64],
+    pointing: &[PointingConstraint],
+    angle_sigmas: [f64; 2],
+) -> Result<Vec<PreparedBatch<'static>>> {
+    let mut batches = Vec::new();
+    let mut offset = 0;
+    for group in sigmas.chunk_by(|a, b| a == b) {
+        let rows = &range_rates[offset..offset + group.len()];
+        let times: Vec<_> = rows.iter().map(|rr| rr.time).collect();
+        let stations: Vec<_> = rows.iter().map(|rr| rr.station).collect();
+        let values = rows.iter().map(|rr| rr.range_rate).collect();
+        let geometry = PreparedGeometry::new(&times, &stations)?;
+        batches.push(PreparedBatch::range_rate(geometry, values, group[0])?);
+        offset += group.len();
+    }
+    if !pointing.is_empty() {
+        let times: Vec<_> = pointing.iter().map(|p| p.time).collect();
+        let stations: Vec<_> = pointing.iter().map(|p| p.station).collect();
+        let azimuth: Vec<_> = pointing.iter().map(|p| p.azimuth).collect();
+        let elevation: Vec<_> = pointing.iter().map(|p| p.elevation).collect();
+        let geometry = PreparedGeometry::new(&times, &stations)?;
+        batches.push(PreparedBatch::azimuth_elevation(
+            geometry,
+            azimuth,
+            elevation,
+            angle_sigmas[0],
+            angle_sigmas[1],
+        )?);
+    }
+    Ok(batches)
+}
+
+fn contact_map(
+    rates: &[ContactRangeRate],
+    sigmas: &[f64],
+    rows: usize,
+) -> Result<(Vec<ContactId>, ContactBiasMap)> {
+    let mut index = BTreeMap::new();
+    let mut contacts = Vec::new();
+    let mut row_contact = Vec::with_capacity(rows);
+    let mut weights = Vec::with_capacity(rows);
+    for (rate, sigma) in rates.iter().zip(sigmas) {
+        let contact = *index.entry(rate.contact).or_insert_with(|| {
+            contacts.push(rate.contact);
+            contacts.len() - 1
+        });
+        row_contact.push(Some(contact));
+        weights.push(1.0 / sigma);
+    }
+    // The soft pointing block follows all of the Doppler rows.
+    row_contact.resize(rows, None);
+    weights.resize(rows, 0.0);
+    let map = ContactBiasMap::new(&row_contact, &weights, contacts.len())?;
+    Ok((contacts, map))
+}
+
 /// Range-rate contacts with eliminated biases plus optional pointing constraints.
 #[derive(Debug)]
 pub struct ContactBiasProblem {
@@ -250,6 +311,28 @@ impl ContactBiasProblem {
         pointing: &[PointingConstraint],
         noise: MeasurementNoise,
     ) -> Result<Self> {
+        Self::with_rate_sigmas(
+            config,
+            range_rates,
+            pointing,
+            &vec![noise.sigma_rr; range_rates.len()],
+            [noise.sigma_az, noise.sigma_el],
+        )
+    }
+
+    /// Whiten each rate and its bias column using that reading's uncertainty in m/s.
+    pub fn with_rate_sigmas(
+        config: PropagationConfig,
+        range_rates: &[ContactRangeRate],
+        pointing: &[PointingConstraint],
+        sigmas: &[f64],
+        angle_sigmas: [f64; 2],
+    ) -> Result<Self> {
+        if sigmas.len() != range_rates.len() {
+            return Err(KernelError::InvalidInput(
+                "expected one sigma per range rate",
+            ));
+        }
         if range_rates.is_empty() {
             return Err(KernelError::InvalidInput("empty range-rate contact set"));
         }
@@ -258,64 +341,9 @@ impl ContactBiasProblem {
                 "range-rate observations must be finite",
             ));
         }
-        let mut index = BTreeMap::new();
-        let mut contacts = Vec::new();
-        for rr in range_rates {
-            if let std::collections::btree_map::Entry::Vacant(entry) = index.entry(rr.contact) {
-                entry.insert(contacts.len());
-                contacts.push(rr.contact);
-            }
-        }
-        let times: Vec<_> = range_rates.iter().map(|rr| rr.time).collect();
-        let stations: Vec<_> = range_rates.iter().map(|rr| rr.station).collect();
-        let values: Vec<_> = range_rates.iter().map(|rr| rr.range_rate).collect();
-        let geometry = PreparedGeometry::new(&times, &stations)?;
-        let mut batches = vec![PreparedBatch::range_rate(geometry, values, noise.sigma_rr)?];
-        if !pointing.is_empty() {
-            let times: Vec<_> = pointing.iter().map(|p| p.time).collect();
-            let stations: Vec<_> = pointing.iter().map(|p| p.station).collect();
-            let azimuth: Vec<_> = pointing.iter().map(|p| p.azimuth).collect();
-            let elevation: Vec<_> = pointing.iter().map(|p| p.elevation).collect();
-            let geometry = PreparedGeometry::new(&times, &stations)?;
-            batches.push(PreparedBatch::azimuth_elevation(
-                geometry,
-                azimuth,
-                elevation,
-                noise.sigma_az,
-                noise.sigma_el,
-            )?);
-        }
+        let batches = contact_batches(range_rates, sigmas, pointing, angle_sigmas)?;
         let inner = ODProblem::new(config, batches)?;
-        let n_pointing_rows = pointing
-            .len()
-            .checked_mul(2)
-            .ok_or(KernelError::InvalidInput("pointing row count overflows"))?;
-        let rows = range_rates
-            .len()
-            .checked_add(n_pointing_rows)
-            .ok_or(KernelError::InvalidInput("observation row count overflows"))?;
-        if rows != inner.rows() {
-            return Err(KernelError::InvalidInput(
-                "observation rows do not match the bias map",
-            ));
-        }
-        let mut row_contact = Vec::with_capacity(rows);
-        let mut row_weight = Vec::with_capacity(rows);
-        for rr in range_rates {
-            let contact = index
-                .get(&rr.contact)
-                .copied()
-                .ok_or(KernelError::InvalidInput(
-                    "range-rate contact index is missing",
-                ))?;
-            row_contact.push(Some(contact));
-            row_weight.push(1.0 / noise.sigma_rr);
-        }
-        for _ in 0..n_pointing_rows {
-            row_contact.push(None);
-            row_weight.push(0.0);
-        }
-        let map = ContactBiasMap::new(&row_contact, &row_weight, contacts.len())?;
+        let (contacts, map) = contact_map(range_rates, sigmas, inner.rows())?;
         Ok(Self {
             inner,
             contacts,

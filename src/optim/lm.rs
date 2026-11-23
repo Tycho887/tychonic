@@ -168,7 +168,7 @@ impl<'a> Coordinates<'a> {
     }
 }
 
-fn validate_settings(s: &LmSettings<f64>) -> Result<()> {
+pub(super) fn validate_settings(s: &LmSettings<f64>) -> Result<()> {
     if ![s.grad_tol, s.x_tol, s.f_tol]
         .iter()
         .all(|v| v.is_finite() && *v >= 0.0)
@@ -226,7 +226,7 @@ pub(super) fn scale_jacobian(e: &Evaluation, scales: &[f64], output: &mut DynMat
     }
 }
 
-fn gradient(j: &DynMatrix<f64>, residual: &DynVector<f64>) -> Result<DynVector<f64>> {
+pub(super) fn gradient(j: &DynMatrix<f64>, residual: &DynVector<f64>) -> Result<DynVector<f64>> {
     let mut result = DynVector::zeros(j.ncols());
     for k in 0..j.ncols() {
         result[k] = (0..j.nrows()).map(|row| j[(row, k)] * residual[row]).sum();

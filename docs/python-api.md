@@ -213,7 +213,7 @@ Pass a spacecraft's `TrackingData`, a starting `StateEstimate`, a `ForceModel`, 
 tc.OptimizerProfile(*, max_iterations=None)
 tc.CalibratedLM(*, max_iterations=None, fit_drag=False, covariance=True,
                 gradient_tolerance=None, step_tolerance=None, cost_tolerance=None)
-tc.ContactBiasFit(*, max_iterations=None, fit_drag=False,
+tc.ContactBiasFit(*, max_iterations=None, fit_drag=False, loss="l2", f_scale=1.0,
                  gradient_tolerance=None, step_tolerance=None, cost_tolerance=None)
 tc.PassiveRFFit(*, max_iterations=None, frequency_offset_hz, phase_offset_rad,
                 drift_correlation_s, drift_sigma_rad, fit_drag=False,
@@ -227,7 +227,7 @@ tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3,
 | Profile | Use and arguments |
 | --- | --- |
 | `CalibratedLM` | Fit measurements with full calibrated covariance. `covariance=True` requests absolute state covariance, or posterior covariance with a weighted prior. Set it to `False` for a point fit. Optional gradient, parameter-step, and cost tolerances override native stopping criteria. |
-| `ContactBiasFit` | Fit the orbit and one Doppler bias per contact, optionally with soft pointing. Each optional stopping tolerance overrides the corresponding native LM default. Use a single carrier per contact, a common sigma after conversion to range rate, and independent, constant azimuth and elevation sigmas. Returns residual-scaled Schur covariance. |
+| `ContactBiasFit` | Fit the orbit and one Doppler bias per contact. Supply a single carrier per contact, optional per-epoch Doppler sigmas, and independent, constant azimuth and elevation sigmas. L2 returns residual-scaled Schur covariance. Huber and Cauchy return a point estimate with quadratic soft pointing. |
 | `PassiveRFFit` | Fit Doppler with optional continuous phase, and optionally differential Doppler alongside phase. Supply a diagonal weighted orbit prior, Gaussian priors on frequency (Hz) and phase (rad) offsets, and the correlation time (s) and stationary sigma (rad) of the phase drift. Optional baseline sigmas are three ENU standard deviations in metres for fitting the corresponding baseline corrections. Batches share the carrier, channels, and measurement covariance. In the three-channel case Doppler and differential Doppler share the antenna-1 noise. |
 | `ConstrainedFit` | Fit orbit, drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
 
@@ -239,13 +239,15 @@ outliers falls toward zero and the local solution can depend on the initial
 orbit. Both robust losses apply to the orbit and contact biases. The scale
 must be finite and positive. [Loss formulas](constrained_range_rate.md)
 
+For burst radios, `ContactBiasFit(loss="huber", f_scale=2)` sets the transition at twice each Doppler reading's own standard deviation. Supply the variances in the Doppler diagonal of the per-epoch observation covariance. The robust fit starts each contact bias at its median offset from the seed orbit. Each iteration estimates the orbit and all biases using reweighted Doppler residuals and the original soft pointing weights. The line search evaluates the combined robust Doppler and quadratic pointing objective. The iteration count and absolute scaled step and gradient tolerances apply to these joint updates. The cost tolerance checks both the actual cost change and the predicted local reduction relative to `1 + objective_cost`. [FOREST tuning results](forest-profile.md)
+
 ### FitResult
 
 ```text
 tc.FitResult(*, estimate, last_contributing_epoch, used_weighted_prior, whitened_rss,
              iterations, covariance_method=None, rank=None, contact_bias_hz={},
              rf_parameters={}, rf_covariance=None, phase_drift_rad=None,
-             max_pointing_violation_rad=None, objective_cost=None)
+             max_pointing_violation_rad=None, objective_cost=None, doppler_weights=None)
 ```
 
 Read these fields on the result of `solve()`. The two empty mappings shown above are created separately for each result.
@@ -259,7 +261,8 @@ Read these fields on the result of `solve()`. The two empty mappings shown above
 | `contact_bias_hz` | Fitted Doppler biases keyed by contact UUID |
 | `rf_parameters`, `rf_covariance`, `phase_drift_rad` | Full passive RF fit keyed by parameter name, covariance in that key order, and phase drift in input row order |
 | `max_pointing_violation_rad` | Worst retained pointing-cone violation in a constrained fit, in radians |
-| `objective_cost` | Sum of the selected loss at the constrained fit's returned orbit and biases. With `"l2"` it equals `whitened_rss / 2`. Other profiles return `None`. |
+| `objective_cost` | Objective at the returned orbit and biases for constrained and robust soft-contact fits. Constrained L2 returns half the whitened RSS. Soft-contact L2 retains its existing `None` value. |
+| `doppler_weights` | For robust soft-contact fits, one dimensionless influence weight per Doppler row, in input batch and epoch order. The effective precision in Hz⁻² is this weight divided by the supplied Doppler variance in Hz². Other fits return `None`. |
 
 ## Update a spacecraft catalogue
 

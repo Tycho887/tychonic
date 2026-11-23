@@ -810,7 +810,13 @@ class CalibratedLM(OptimizerProfile):
 
 @dataclass(frozen=True, kw_only=True)
 class ContactBiasFit(OptimizerProfile):
-    """Project out one Doppler bias per contact, optionally using soft pointing."""
+    """Fit one Doppler bias per contact, with quadratic soft pointing.
+
+    Robust losses use f_scale in whitened Doppler units and return a point fit.
+    """
+
+    loss: Literal["l2", "huber", "cauchy"] = "l2"
+    f_scale: float = 1.0
 
     fit_drag: bool = False
     gradient_tolerance: float | None = None
@@ -867,6 +873,7 @@ class FitResult:
     phase_drift_rad: FloatArray | None = None
     max_pointing_violation_rad: float | None = None
     objective_cost: float | None = None
+    doppler_weights: FloatArray | None = None
 
     @property
     def output_epoch(self) -> Epoch:

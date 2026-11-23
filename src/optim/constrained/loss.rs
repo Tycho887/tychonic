@@ -15,7 +15,7 @@ pub enum Loss {
 
 impl Loss {
     /// Cost and derivative with respect to the signed whitened residual.
-    fn cost_slope(self, r: f64, scale: f64) -> (f64, f64) {
+    pub(in crate::optim) fn cost_slope(self, r: f64, scale: f64) -> (f64, f64) {
         match self {
             Self::Huber if r.abs() > scale => (scale * (r.abs() - 0.5 * scale), scale.copysign(r)),
             Self::Cauchy => {

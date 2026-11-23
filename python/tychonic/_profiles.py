@@ -129,9 +129,11 @@ def _contacts(problem, config, guess):
         )
     else:
         options = dict(
-            tolerances=(p.gradient_tolerance, p.step_tolerance, p.cost_tolerance)
+            tolerances=(p.gradient_tolerance, p.step_tolerance, p.cost_tolerance),
+            loss=p.loss,
+            f_scale=p.f_scale,
         )
-    x, cov, bias, rss, it, epoch, violation, cost = _native.contacts(
+    x, cov, bias, rss, it, epoch, violation, cost, weights = _native.contacts(
         config,
         guess,
         rates,
@@ -144,7 +146,8 @@ def _contacts(problem, config, guess):
         contact_bias_hz={UUID(k): -v * carriers[UUID(k)] / _C for k, v in bias},
         max_pointing_violation_rad=violation,
         objective_cost=cost,
-        covariance_method=None if hard else "residual_scaled_schur",
+        covariance_method=None if cov is None else "residual_scaled_schur",
+        doppler_weights=None if weights is None else np.asarray(weights),
     )
     return _Fit(
         np.array(x), None if cov is None else np.array(cov), rss, it, epoch, details

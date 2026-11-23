@@ -29,6 +29,7 @@ type BiasFit = (
     String,
     Option<f64>,
     Option<f64>,
+    Option<Vec<f64>>,
 );
 fn station(s: [f64; 3]) -> GroundStation {
     GroundStation {
@@ -68,57 +69,86 @@ pub fn contacts(
             let opts = constrained_options(loss, f_scale, iterations)?;
             constrained_fit(config, &guess, &data, fov, near, &opts)
         } else {
-            let first = *data
-                .sigmas
-                .first()
-                .ok_or_else(|| PyValueError::new_err("contact fit requires Doppler"))?;
-            if data.sigmas.iter().any(|v| (v / first - 1.).abs() > 1e-12) {
-                return Err(PyValueError::new_err(
-                    "contact-bias solver requires common range-rate uncertainty",
-                ));
-            }
-            let soft: Vec<_> = data
-                .pointings
-                .into_iter()
-                .map(|p| PointingConstraint {
-                    time: p.time,
-                    station: p.station,
-                    azimuth: p.azimuth,
-                    elevation: p.elevation,
-                })
-                .collect();
-            let problem = ContactBiasProblem::new(
-                config,
-                &data.rates,
-                &soft,
-                MeasurementNoise {
-                    sigma_rr: first,
-                    sigma_az: angle_sigmas[0],
-                    sigma_el: angle_sigmas[1],
-                },
-            )
-            .map_err(kernel_error)?;
+            let loss = parse_loss(loss)?;
             let settings = lm_settings(iterations, tolerances.unwrap_or_default());
-            let fit = fit_varpro(&problem, &DynVector::from_vec(guess), None, &settings)
-                .map_err(fit_error)?;
-            Ok((
-                fit.parameters.as_slice().to_vec(),
-                Some(rows(&fit.covariance)),
-                problem
-                    .contacts()
-                    .iter()
-                    .zip(fit.biases)
-                    .map(|(id, b)| (id.to_string(), b))
-                    .collect(),
-                fit.rss,
-                fit.iterations,
-                last(problem.inner().timestamps())?,
-                None,
-                None,
-            ))
+            soft_fit(config, guess, data, angle_sigmas, loss, f_scale, &settings)
         }
     })
 }
+fn soft_fit(
+    config: PropagationConfig,
+    guess: Vec<f64>,
+    data: ContactRows,
+    angle_sigmas: [f64; 2],
+    loss: Loss,
+    f_scale: f64,
+    settings: &tychonic::numeris::optim::LmSettings<f64>,
+) -> PyResult<BiasFit> {
+    if !f_scale.is_finite() || f_scale <= 0.0 {
+        return Err(PyValueError::new_err("f_scale must be finite and positive"));
+    }
+    let soft: Vec<_> = data
+        .pointings
+        .into_iter()
+        .map(|p| PointingConstraint {
+            time: p.time,
+            station: p.station,
+            azimuth: p.azimuth,
+            elevation: p.elevation,
+        })
+        .collect();
+    let problem = ContactBiasProblem::with_rate_sigmas(
+        config,
+        &data.rates,
+        &soft,
+        &data.sigmas,
+        angle_sigmas,
+    )
+    .map_err(kernel_error)?;
+    let guess = DynVector::from_vec(guess);
+    let (x, cov, bias, rss, iterations, cost, weights) = if loss == Loss::L2 {
+        let fit = fit_varpro(&problem, &guess, None, settings).map_err(fit_error)?;
+        (
+            fit.parameters,
+            Some(rows(&fit.covariance)),
+            fit.biases,
+            fit.rss,
+            fit.iterations,
+            None,
+            None,
+        )
+    } else {
+        let fit =
+            fit_robust_contacts(&problem, &guess, loss, f_scale, settings).map_err(fit_error)?;
+        (
+            fit.parameters,
+            None,
+            fit.biases,
+            fit.rss,
+            fit.iterations,
+            Some(fit.objective_cost),
+            Some(fit.doppler_weights),
+        )
+    };
+    let biases = problem
+        .contacts()
+        .iter()
+        .zip(bias)
+        .map(|(id, b)| (id.to_string(), b))
+        .collect();
+    Ok((
+        x.as_slice().to_vec(),
+        cov,
+        biases,
+        rss,
+        iterations,
+        last(problem.inner().timestamps())?,
+        None,
+        cost,
+        weights,
+    ))
+}
+
 fn contact_rows(rates: Vec<Rate>, angles: Vec<Angle>) -> PyResult<ContactRows> {
     let mut rr = Vec::new();
     let mut sigma = Vec::new();
@@ -150,21 +180,23 @@ fn contact_rows(rates: Vec<Rate>, angles: Vec<Angle>) -> PyResult<ContactRows> {
     })
 }
 
+fn parse_loss(value: &str) -> PyResult<Loss> {
+    match value {
+        "l2" => Ok(Loss::L2),
+        "huber" => Ok(Loss::Huber),
+        "cauchy" => Ok(Loss::Cauchy),
+        _ => Err(PyValueError::new_err(
+            "loss must be 'l2', 'huber', or 'cauchy'",
+        )),
+    }
+}
+
 fn constrained_options(
     loss: &str,
     f_scale: f64,
     iterations: Option<usize>,
 ) -> PyResult<FitOptions> {
-    let loss = match loss {
-        "l2" => Loss::L2,
-        "huber" => Loss::Huber,
-        "cauchy" => Loss::Cauchy,
-        _ => {
-            return Err(PyValueError::new_err(
-                "loss must be 'l2', 'huber', or 'cauchy'",
-            ));
-        }
-    };
+    let loss = parse_loss(loss)?;
     let defaults = FitOptions::default();
     Ok(FitOptions {
         loss,
@@ -213,6 +245,7 @@ fn constrained_fit(
         last(model.epochs())?,
         Some(fit.worst_violation_rad),
         Some(fit.objective_cost),
+        None,
     ))
 }
 

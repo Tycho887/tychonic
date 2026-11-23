@@ -15,6 +15,8 @@ Python **0.2.6rc1** introduced Huber and Cauchy losses in `ConstrainedFit` to re
 
 Python 0.2.5 and Rust 0.10.2 introduced GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
 
+Replay real FOREST Doppler and pointing observations against independent, smoothed BESTXYZ ephemerides. [Validation campaign and scoring protocol](validation/README.md)
+
 The 0.10.1 kernels include the [Python bindings](docs/python.md),
 prior-weighted calibrated fits, and Doppler-bias filter catalogues. It also includes the
 0.10.0 additions for seven-parameter range-rate fitting with

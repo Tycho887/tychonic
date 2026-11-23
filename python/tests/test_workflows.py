@@ -638,3 +638,105 @@ def test_batch_tle_correction(reference):
     with pytest.raises(tc.RankDeficientError) as error:
         tc.fit_tle_correction(repeated, reference_tle=tle, epoch=after)
     assert (error.value.rank, error.value.parameters) == (2, 3)
+
+
+@pytest.mark.parametrize("loss", ["l2", "huber", "cauchy"])
+def test_soft_contact_weighted_bias_and_pointing_cost(contact_reference, loss):
+    data, seed, expected_bias = contact_reference
+    first = data.batches[0]
+    # One new contact at a single epoch isolates its scalar bias from the orbit.
+    # Its clean frequency and the three known contact biases come from the fixture.
+    carrier_only = first.doppler_hz[0] - expected_bias[0]
+    offsets = np.array([0.0, 1.0, 24.0, 0.0])
+    sigma = np.array([1.0, 2.0, 1.0, 1.0])
+    new_id = UUID(int=50)
+    samples = replace(
+        first.samples,
+        contact_id=new_id,
+        epochs=[first.samples.epochs[0]] * len(offsets),
+    )
+    data.add_joint(
+        tc.ObservationBatch(
+            samples=samples,
+            covariance=(sigma**2)[:, None, None],
+            doppler_hz=carrier_only + offsets,
+        )
+    )
+    # Equal and opposite errors in two separate pointing observations give a
+    # known quadratic cost of 9 at the true state, including under Cauchy.
+    pointings = replace(first.samples, epochs=[first.samples.epochs[0]] * 2)
+    data.add_joint(
+        tc.ObservationBatch(
+            samples=pointings,
+            covariance=np.diag([1e-6, 1e-6]),
+            azimuth_rad=first.azimuth_rad[0] + np.array([-0.003, 0.003]),
+            elevation_rad=[first.elevation_rad[0]] * 2,
+        )
+    )
+
+    def weights(r):
+        if loss == "huber":
+            return 1 / np.maximum(1, np.abs(r) / 2)
+        if loss == "cauchy":
+            return 1 / (1 + (r / 2) ** 2)
+        return np.ones_like(r)
+
+    # Bisection of the scalar score equation provides an independent reference.
+    lo, hi = 0.0, 10.0
+    for _ in range(70):
+        mid = (lo + hi) / 2
+        r = (mid - offsets) / sigma
+        if (weights(r) * r / sigma).sum() < 0:
+            lo = mid
+        else:
+            hi = mid
+    bias = (lo + hi) / 2
+    r = (bias - offsets) / sigma
+    fit = tc.ODProblem(
+        data,
+        initial_guess=seed,
+        force_model=FORCES,
+        profile=tc.ContactBiasFit(loss=loss, f_scale=2),
+    ).solve()
+    assert fit.contact_bias_hz[new_id] == pytest.approx(bias, abs=0.002)
+    np.testing.assert_allclose(fit.estimate.position_m, seed.position_m, atol=2, rtol=0)
+    assert fit.whitened_rss == pytest.approx(r @ r + 18, abs=0.002)
+    if loss == "l2":
+        assert fit.estimate.covariance.shape == (6, 6)
+        return
+    np.testing.assert_allclose(fit.doppler_weights[-len(r) :], weights(r), atol=1e-5)
+    rho = (
+        np.where(abs(r) <= 2, 0.5 * r * r, 2 * (abs(r) - 1))
+        if loss == "huber"
+        else 2 * np.log1p((r / 2) ** 2)
+    )
+    assert fit.objective_cost == pytest.approx(rho.sum() + 9, abs=0.001)
+    assert fit.estimate.covariance is None
+    assert fit.covariance_method is None
+
+
+def test_robust_contact_reports_rank_and_iteration_failures(contact_reference):
+    full, seed, _ = contact_reference
+    with pytest.raises(tc.FitError, match="(?i)iter"):
+        tc.ODProblem(
+            full,
+            initial_guess=seed,
+            force_model=FORCES,
+            profile=tc.ContactBiasFit(loss="huber", max_iterations=0),
+        ).solve()
+    b = full.batches[0]
+    single = tc.TrackingData(KEY)
+    single.add_joint(
+        tc.ObservationBatch(
+            samples=replace(b.samples, epochs=b.samples.epochs[:1]),
+            covariance=np.array([[1.0]]),
+            doppler_hz=b.doppler_hz[:1],
+        )
+    )
+    with pytest.raises(RuntimeError, match="(?i)singular"):
+        tc.ODProblem(
+            single,
+            initial_guess=seed,
+            force_model=FORCES,
+            profile=tc.ContactBiasFit(loss="cauchy"),
+        ).solve()
