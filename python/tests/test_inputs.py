@@ -1,10 +1,16 @@
 from datetime import datetime
+from importlib.metadata import version
 
 import numpy as np
 import pytest
 import satkit
+import tychonic
 from tychonic import _native
 from tychonic import low_level as tc
+
+
+def test_version_matches_installed_distribution():
+    assert tychonic.__version__ == tc.__version__ == version("tychonic")
 
 
 @pytest.mark.parametrize(

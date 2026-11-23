@@ -1,6 +1,6 @@
 """Orbit determination, sensor fusion, and acquisition with NumPy and Satkit time."""
 
-from . import measurements
+from . import __version__, measurements
 from ._native import (
     AcquisitionStateError,
     DataError,
@@ -42,8 +42,6 @@ from .estimation import (
     fit_orbit,
 )
 from .measurements import GroundStation, Interferometer, MeasurementBatch, Observable
-
-__version__ = "0.2.5"
 
 __all__ = [
     "__version__",

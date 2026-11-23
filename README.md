@@ -11,7 +11,7 @@ and any combination can be fused with full covariance. Fitting requires an
 initial orbit guess; initialization without one is future work. IQ processing,
 phase unwrapping, and cycle-slip detection belong upstream.
 
-The latest Python release is **0.2.6rc1**, the first release candidate for 0.2.6. It adds Huber and Cauchy losses to `ConstrainedFit` to reduce the influence of Doppler outliers. L2 remains the default. [Python solver profiles](docs/python-api.md#solver-profiles)
+Python **0.2.6rc1** introduced Huber and Cauchy losses in `ConstrainedFit` to reduce the influence of Doppler outliers. L2 remains the default. [Python solver profiles](docs/python-api.md#solver-profiles) · [Latest Python releases](https://pypi.org/project/tychonic/#history)
 
 Python 0.2.5 and Rust 0.10.2 introduced GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
 

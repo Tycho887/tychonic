@@ -64,31 +64,26 @@ Pushing a release tag publishes the validated artifacts to the corresponding ind
 | Other Python release, e.g. `python-v0.2.4` or `python-v0.2.4rc1` | PyPI | Same Python checks |
 | `v<RUST_VERSION>` | crates.io | Rust contracts, long release regressions, native comparisons, and crate verification |
 
-Use `python-v` followed by the exact version in `pyproject.toml`. For the
-first preview of `0.2.4`, commit version `0.2.4.dev1` and push its matching
-tag. Increment the development number for each preview. When ready to
-release, commit version `0.2.4` and push `python-v0.2.4`.
-Both tags can be created on the same branch. Branch pushes and pull requests
-only run validation. A manual dispatch of `python.yml` defaults to validation
-and accepts an explicit `publish_to=testpypi` or `publish_to=pypi` override
-from a Python release tag.
-
-Commit the version changes before creating the tag. To release `0.2.4`,
-check the version in the commit that GitHub will build.
+The Python release tag supplies the distribution version. Tag the intended
+commit with `python-v` followed by a Python package version. These commands
+release the second candidate for 0.2.6 from the current commit.
 
 ```sh
-release_tag=python-v0.2.4
-release_commit=$(git rev-parse HEAD)
-version=$(git show "$release_commit:pyproject.toml" | python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')
-if [ "$release_tag" = "python-v$version" ]; then
-    git tag "$release_tag" "$release_commit" && git push origin "refs/tags/$release_tag"
-else
-    echo "Commit $release_commit declares $version. Check the version before tagging." >&2
-fi
+git tag python-v0.2.6rc2
+git push origin refs/tags/python-v0.2.6rc2
 ```
 
-CI checks this tag against the package version before building the wheels
-and source distribution.
+CI sets the Python distribution and private binding crate versions and their
+lockfile entries in each build checkout. The wheel and source archive carry
+the release version, including when a user later builds from the source
+archive outside Git. The publish job checks each archive's filename and
+embedded metadata against the tag. Both Python APIs report the installed
+distribution version.
+
+Untagged branch and pull-request builds use the version recorded in
+`pyproject.toml`. A manual dispatch of `python.yml` defaults to validation
+and accepts a `publish_to=testpypi` or `publish_to=pypi` override from a
+Python release tag.
 
 Rust tags must match the package version in the root `Cargo.toml`. The Rust
 job publishes `tychonic`.
@@ -107,12 +102,8 @@ Configure each trusted publisher before the first upload to its index.
 - Create the matching GitHub environments `testpypi`, `pypi`, and
   `cratesio`. Any configured environment approval rules still apply.
 
-The release tag must point to a commit containing the corrected workflow and
-matching package versions. Rerunning a failed run uses the workflow from its
-original commit. When preparing a new Python version, keep the package's
-`__version__` declarations and `uv.lock` in sync. Update the binding version
-in `python/Cargo.toml` and `python/Cargo.lock` using Cargo's version syntax
-(e.g. `0.2.4-dev.1` for Python `0.2.4.dev1`).
+GitHub runs the workflow from the tagged commit. Rerunning an older failed
+run uses that commit's release procedure.
 
 Consumers install from crates.io:
 
