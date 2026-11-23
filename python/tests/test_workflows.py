@@ -442,6 +442,29 @@ def test_doppler_bias_and_constrained_profiles(contact_reference):
             assert fit.objective_cost == fit.whitened_rss / 2
 
 
+def test_contact_numerical_failure_is_a_public_fit_error(
+    contact_reference, monkeypatch
+):
+    from tychonic import _native
+
+    data, seed, _ = contact_reference
+    cause = _native.NumericalError("IRLS line search could not reduce the objective")
+
+    def fail(*args, **kwargs):
+        raise cause
+
+    monkeypatch.setattr(_native, "contacts", fail)
+    problem = tc.ODProblem(
+        data,
+        initial_guess=seed,
+        force_model=FORCES,
+        profile=tc.ContactBiasFit(loss="cauchy"),
+    )
+    with pytest.raises(tc.FitError, match="IRLS line search") as caught:
+        problem.solve()
+    assert caught.value.__cause__ is cause
+
+
 @pytest.mark.parametrize(
     ("loss", "expected_cost"),
     [("l2", 400.0), ("huber", 76.0), ("cauchy", 4.0 * np.log1p(100.0))],

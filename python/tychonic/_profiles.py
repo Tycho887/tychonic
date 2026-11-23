@@ -29,25 +29,20 @@ def _calibrated(problem, config, guess):
     args = None if prior is None else (prior._parameters(p.fit_drag), prior.covariance)
     gnss = isinstance(problem.data, api.GnssFixBatch)
     batches = [] if gnss else [api._batch(b) for b in problem.data.batches]
-    try:
-        x, cov, rss, it, rank, method, epoch = _native.calibrated(
-            batches,
-            config,
-            guess,
-            p.covariance,
-            (
-                p.max_iterations,
-                p.gradient_tolerance,
-                p.step_tolerance,
-                p.cost_tolerance,
-            ),
-            args,
-            problem.data._native_batch if gnss else None,
-        )
-    except _native.RankFailure as error:
-        raise api.RankDeficientError(*error.args) from error
-    except _native.CovarianceFailure as error:
-        raise api.CovarianceError(str(error)) from error
+    x, cov, rss, it, rank, method, epoch = _native.calibrated(
+        batches,
+        config,
+        guess,
+        p.covariance,
+        (
+            p.max_iterations,
+            p.gradient_tolerance,
+            p.step_tolerance,
+            p.cost_tolerance,
+        ),
+        args,
+        problem.data._native_batch if gnss else None,
+    )
     return _Fit(
         np.array(x),
         None if cov is None else np.array(cov),
@@ -283,10 +278,7 @@ def solve(problem, output_epoch):
         api.ConstrainedFit: _contacts,
         api.PassiveRFFit: _rf,
     }
-    try:
-        fit = handlers[type(p)](problem, config, guess)
-    except _native.SolverError as error:
-        raise api.FitError(str(error)) from error
+    fit = handlers[type(p)](problem, config, guess)
     epoch = seed.epoch if output_epoch is None else output_epoch
     n = len(guess)
     _transport(fit, config, seed.epoch, epoch)

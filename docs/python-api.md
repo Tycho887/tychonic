@@ -241,6 +241,51 @@ must be finite and positive. [Loss formulas](constrained_range_rate.md)
 
 For burst radios, `ContactBiasFit(loss="huber", f_scale=2)` sets the transition at twice each Doppler reading's own standard deviation. Supply the variances in the Doppler diagonal of the per-epoch observation covariance. The robust fit starts each contact bias at its median offset from the seed orbit. Each iteration estimates the orbit and all biases using reweighted Doppler residuals and the original soft pointing weights. The line search evaluates the combined robust Doppler and quadratic pointing objective. The iteration count and absolute scaled step and gradient tolerances apply to these joint updates. The cost tolerance checks both the actual cost change and the predicted local reduction relative to `1 + objective_cost`. [FOREST tuning results](forest-profile.md)
 
+### FOREST burst-radio Doppler recipes
+
+The FOREST replay used one frequency bias per pass, zero fixed drag and locked,
+finite Doppler readings. Each reading had a measured Eb/N0. The Huber recipe
+was frozen in the original campaign. The experimental Cauchy recipe was
+selected for the smallest worst next-hour position RMSE on FOREST-16 through
+-18. The table gives one 60-minute 3D position RMSE per spacecraft-day.
+
+| Doppler-only recipe | FOREST-16 | FOREST-17 | FOREST-18 | FOREST-19 (held out) |
+| --- | ---: | ---: | ---: | ---: |
+| Huber | 14.58 km | 5.37 km | 2.11 km | 5.78 km |
+| Experimental Cauchy | 6.76 km | 1.97 km | 3.75 km | 11.98 km |
+
+FOREST-16 and -19 had qualified GNSS coverage at 57 and 36 of the 60 forecast
+minutes respectively. The scores use all 60 minutes. Both recipes return
+point estimates. [Campaign results and qualification criteria](forest-profile.md)
+
+Supply a spacecraft UUID, a TLE-derived `StateEstimate` and one
+`(ContactSamples, doppler_hz)` pair per pass. Each `ContactSamples` carries the
+pass UUID, station, epochs, carrier in Hz and an aligned vector of finite
+`ebn0_db` readings. Choose `loss="cauchy"` for the experimental fit.
+
+```python
+import numpy as np
+import tychonic as tc
+
+
+def fit_burst_doppler(spacecraft_id, seed, passes, loss="huber"):
+    # Strong-signal sigma (Hz), weak-signal sigma (Hz), whitened loss scale.
+    strong_hz, weak_hz, f_scale = {
+        "huber": (150.70479565493463, 6650.392334324236, 3.9787657686418183),
+        "cauchy": (305.79066618684453, 22955.680757162772, 0.7934996942511459),
+    }[loss]
+    tracking = tc.TrackingData(spacecraft_id)
+    for samples, doppler_hz in passes:
+        sigma_hz = np.where(np.asarray(samples.ebn0_db) >= 10.0, strong_hz, weak_hz)
+        tracking.add_doppler(samples, doppler_hz, sigma_hz=sigma_hz)
+    return tc.ODProblem(
+        tracking,
+        initial_guess=seed,
+        force_model=tc.ForceModel(fixed_drag_m2_kg=0.0),
+        profile=tc.ContactBiasFit(loss=loss, f_scale=f_scale),
+    ).solve()
+```
+
 ### FitResult
 
 ```text
@@ -403,7 +448,7 @@ A `SearchAction` specifies the commanded azimuth and elevation in radians and th
 | `Epoch` | UTC RFC 3339 string, e.g. `"2024-01-01T12:00:00.250000Z"`. |
 | `TLE`, `OMM` | A two-string tuple (element lines 1 and 2), or an Orbit Mean-Elements Message mapping with string keys and string or numeric values, respectively. |
 | `ParticleSampler` | Callable `sampler(rng, count)` returning a finite NumPy array of shape `(count, 4)`. Columns are phase offset (s), inclination offset (deg), RAAN offset (deg), and mean-motion offset (rev/day). |
-| `FitError(*args)` | Runtime error for a solver failure during a fit. Catch this base class to include covariance failures. |
+| `FitError(*args)` | Public error for solver and numerical failures during `ODProblem.solve()`. Inspect `__cause__` for the native exception. Catch this base class to include covariance failures. |
 | `CovarianceError(*args)` | A `FitError` raised when the requested covariance is unavailable. |
 | `RankDeficientError(rank, parameters)` | A `CovarianceError` carrying the rank of the whitened system and number of fitted parameters. Inspect `.rank` and `.parameters` on the exception. |
 | `tc.__version__`, `tc.__core_version__` | Version strings for the Python package and the linked Rust core, respectively. |

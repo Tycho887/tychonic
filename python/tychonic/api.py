@@ -930,7 +930,14 @@ class ODProblem:
         Deterministic transport adds zero process noise. RankDeficientError
         reports rank and parameter count when calibrated information is singular.
         """
-        return _profiles.solve(self, output_epoch)
+        try:
+            return _profiles.solve(self, output_epoch)
+        except _native.RankFailure as error:
+            raise RankDeficientError(*error.args) from error
+        except _native.CovarianceFailure as error:
+            raise CovarianceError(str(error)) from error
+        except (_native.SolverError, _native.NumericalError) as error:
+            raise FitError(str(error)) from error
 
 
 def _utc_epoch_key(label: Epoch) -> tuple[str, str]:

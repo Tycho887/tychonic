@@ -15,3 +15,8 @@ venv-*/
 env/
 ENV/
 /validation/
+
+# Single-use FOREST campaign drivers and their local tests
+/scripts/forest_*.py
+/scripts/test_forest_*.py
+/scripts/requirements-forest-study.txt

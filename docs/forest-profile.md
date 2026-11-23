@@ -4,7 +4,7 @@ The profile frozen on FOREST-16, -17 and -18 reduced held-out FOREST-19 position
 
 ## Next-hour delivery accuracy and MS-1 benchmarks
 
-**The frozen Doppler-only profile met both MS1-C thresholds on the two fully qualified replay products.** FOREST-17 and -18 gave a p50 of **2.11 km** and a p95 of **5.37 km**, against limits of **10 km** and **20 km**. The constant-sigma 750 Hz L2 baseline missed both limits on the same two spacecraft. Both qualified spacecraft contributed to the earlier +24 h tuning study. Four spacecraft from one campaign, including two with partial GNSS qualification, give limited evidence about future delivery reliability. [KSAT specification, Appendices A and B](<../validation/Cor-26-32 KSAT Response to Negotiation items.pdf>)
+**The frozen Doppler-only profile met both MS1-C thresholds on the two fully qualified replay products.** FOREST-17 and -18 gave a p50 of **2.11 km** and a p95 of **5.37 km**, against limits of **10 km** and **20 km**. The constant-sigma 750 Hz L2 baseline missed both limits on the same two spacecraft. Both qualified spacecraft contributed to the earlier +24 h tuning study. Four spacecraft from one campaign, including two with partial GNSS qualification, give limited evidence about future delivery reliability. The scoring rules come from Appendices A and B of KSAT Cor-26-32.
 
 ### Passive Doppler-only products
 
@@ -49,19 +49,27 @@ Appendix A also measures the current joint profile. The 24 h rows use the origin
 
 \* The full-arc joint forecasts have 41 qualified minutes on FOREST-16 and 59 on FOREST-19. The 12 h joint forecast has 36 on FOREST-19. The table includes their complete-OEM scores for inspection and omits them from the qualified percentiles.
 
-### Scoring and reproduction
+### Scoring
 
 1. Set delivery epoch `t0` to the last measurement used by each fit. Following Appendix A.1, sample `t0 + k × 60 s` for `k = 1…60`, retaining the UTC seconds and fractional seconds of delivery. The last sample is exactly one hour after delivery. The earlier +24 h endpoint is a separate statistic.
-2. Propagate the fitted GCRF state with the study force model and write a CCSDS OEM containing delivery and all 60 forecast epochs. Read the delivered OEM back and subtract the smoothed BESTXYZ OEM position at each epoch. The delivered states are exact knots. The reference uses cubic Hermite interpolation from its position and velocity knots. It comes from a GNSS-only EKF and offline RTS smoother. [Reference procedure](../validation/README.md#reference-product-and-eligibility)
+2. Propagate the fitted GCRF state with the study force model and write a CCSDS OEM containing delivery and all 60 forecast epochs. Read the delivered OEM back and subtract the smoothed BESTXYZ OEM position at each epoch. The delivered states are exact knots. The reference uses cubic Hermite interpolation from its position and velocity knots. It comes from a GNSS-only EKF and offline RTS smoother.
 3. Form the Euclidean norm of each 3D position difference in km. The product RMSE is the square root of the mean of the 60 squared norms. Record the maximum norm and the last norm separately. Sort one RMSE per product and take one-based rank `ceil(q × M)` for p50, p90 and p95. With two products, p50 selects the smaller RMSE and p95 the larger. Only p50 and p95 determine the benchmark.
 
-From the campaign environment described below, run
+The local replay records the prior age, contact count, reference support, fit status and score for each product. Operational delivery latency is unavailable in this offline replay.
 
-```sh
-.venv/bin/python -m scripts.forest_delivery
-```
+The subsequent Doppler-only tuning study selected Cauchy on the worst next-hour RMSE across FOREST-16, -17 and -18. Its scores were 6.76, 1.97 and 3.75 km on those days and 11.98 km on held-out FOREST-19. Both robust recipes delivered four forecasts and reached 10 km on three days each. [Copyable Doppler-only recipes](python-api.md#forest-burst-radio-doppler-recipes)
 
-The replay writes the delivered OEMs and four CSVs under `artifacts/forest-delivery/`. `products.csv` records the delivery and acquisition epochs, prior age and availability, contact count, covariance availability, runtime, reference support, score and any failed fit. Operational delivery latency is unavailable in this offline replay. Frozen Huber products are point estimates. Baseline OEMs include their propagated GCRF covariance. `minutes.csv` contains the exact evaluation vector, XYZ differences, scalar errors and GNSS brackets. `cohorts.csv` and `benchmarks.csv` report the empirical percentiles and tier decisions. [Scoring driver](../scripts/forest_delivery.py)
+### Constrained initialization experiment
+
+The paired Huber replay passed a Doppler-only orbit and its per-pass biases into the constrained solver at the TLE seed epoch. Both initializers used the same Doppler rows and the same three pointing epochs per pass, selected from the original TLE with a 5° full cone. Each attempt had a 75 s wall-time and 900 MiB memory budget, including the Doppler fit.
+
+| Spacecraft | Original initializer, next-hour RMSE | Doppler warm start, next-hour RMSE |
+|---|---|---|
+| FOREST-16 | Timed out at 75 s | Timed out at 75 s |
+| FOREST-17 | 6.07 km in 20.6 s | Numerical failure after 16 iterations in 41.3 s |
+| FOREST-18 | 2.50 km in 18.5 s | 2.50 km in 19.1 s |
+
+All three delivered fits returned one bias per pass and zero angular excess at the selected cones. The warm start missed the FOREST-16 delivery target and lost the FOREST-17 delivery. The experiment ended on the training days.
 
 ## What the controls show
 
@@ -136,15 +144,6 @@ covariance[:, 2, 2] = np.deg2rad(settings["elevation_sigma_deg"])**2
 
 Pass `covariance` to `tc.ObservationBatch` and `profile` to `tc.ODProblem`. [Python observation and solver APIs](python-api.md)
 
-Use the Linux campaign environment with the original RF Parquet files under `validation/`, the pilot products under `artifacts/forest-results/`, and the provisioned Satkit data directory. From the repository root run
+The RF and GNSS inputs, replay drivers and per-fit records are local campaign files. The published training-trial table and frozen profile above contain the candidate scores and exact selected settings.
 
-```sh
-uv pip install --python .venv/bin/python -r scripts/requirements-forest-study.txt
-.venv/bin/maturin develop --release --locked
-export SATKIT_DATA="$HOME/.local/share/satkit-data"
-export SATKIT_OFFLINE=1 POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1
-.venv/bin/python -m scripts.forest_study train --output artifacts/forest-profile-repeat
-.venv/bin/python -m scripts.forest_study evaluate --output artifacts/forest-profile-repeat
-```
-
-The output directory contains `trials.csv` with every attempted fit, `frozen.json` with the exact parameters and hashes, `comparison.csv` with the endpoint diagnostics, `contact-weights.csv` with per-contact and antenna summaries, and `evaluation.json` linking the holdout data to the freeze. Rerunning interrupted training reuses matching fit receipts and reconstructs the sampler with seed 20260503. Historical FOREST-19 baseline scores and pooled RF tail summaries from all four spacecraft were available when the search ranges were chosen. FOREST-19 contributed no objective values to the tuning study. This is one held-out spacecraft-day from the same campaign, with unverified full-day RF coverage. Its 4.54 km endpoint error exceeds the 1 km pilot target.
+Historical FOREST-19 baseline scores and pooled RF tail summaries from all four spacecraft were available when the search ranges were chosen. FOREST-19 contributed no objective values to the tuning study. This is one held-out spacecraft-day from the same campaign, with unverified full-day RF coverage. Its 4.54 km endpoint error exceeds the 1 km pilot target.
