@@ -1,5 +1,10 @@
 # Changelog
 
+## Python 0.2.6rc1
+
+- Add Huber and Cauchy losses to `ConstrainedFit` for jointly fitting the orbit and per-contact Doppler biases under hard pointing constraints. L2 remains the default. Set `f_scale` in measurement standard deviations. [Solver profiles](docs/python-api.md#solver-profiles)
+- Report `FitResult.objective_cost` alongside `whitened_rss` for constrained fits. With L2, the objective cost equals half the whitened RSS.
+
 ## Python 0.2.5 and Rust 0.10.2
 
 - Add calibrated GNSS position and velocity fixes to batch OD and the shared orbit EKF/RTS, with absolute covariance, gating and per-fix diagnostics.

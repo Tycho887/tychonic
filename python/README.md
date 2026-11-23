@@ -1,6 +1,11 @@
 # Tychonic for Python
 
-Tychonic 0.2.5 adds GNSS orbit verification using the Rust 0.10.2 kernels.
+The latest Python release is **0.2.6rc1**, the first release candidate for 0.2.6.
+`ConstrainedFit` now supports Huber and Cauchy losses for Doppler outliers.
+For example, `loss="huber", f_scale=2.0` caps the pull of each residual beyond
+two measurement standard deviations. L2 remains the default.
+
+Tychonic 0.2.5 introduced GNSS orbit verification using the Rust 0.10.2 kernels.
 The public API accepts NumPy columns, UTC epochs, and calibrated uncertainties.
 The extension performs propagation, fitting, filtering, smoothing, and acquisition planning in Rust.
 

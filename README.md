@@ -11,7 +11,9 @@ and any combination can be fused with full covariance. Fitting requires an
 initial orbit guess; initialization without one is future work. IQ processing,
 phase unwrapping, and cycle-slip detection belong upstream.
 
-Rust **0.10.2** and **Python 0.2.5** add GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
+The latest Python release is **0.2.6rc1**, the first release candidate for 0.2.6. It adds Huber and Cauchy losses to `ConstrainedFit` to reduce the influence of Doppler outliers. L2 remains the default. [Python solver profiles](docs/python-api.md#solver-profiles)
+
+Python 0.2.5 and Rust 0.10.2 introduced GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
 
 The 0.10.1 kernels include the [Python bindings](docs/python.md),
 prior-weighted calibrated fits, and Doppler-bias filter catalogues. It also includes the

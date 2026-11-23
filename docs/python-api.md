@@ -231,6 +231,7 @@ tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3,
 | `PassiveRFFit` | Fit Doppler with optional continuous phase, and optionally differential Doppler alongside phase. Supply a diagonal weighted orbit prior, Gaussian priors on frequency (Hz) and phase (rad) offsets, and the correlation time (s) and stationary sigma (rad) of the phase drift. Optional baseline sigmas are three ENU standard deviations in metres for fitting the corresponding baseline corrections. Batches share the carrier, channels, and measurement covariance. In the three-channel case Doppler and differential Doppler share the antenna-1 noise. |
 | `ConstrainedFit` | Fit orbit, drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
 
+Python 0.2.6rc1 adds the `loss` and `f_scale` options to `ConstrainedFit`.
 For example, `tc.ConstrainedFit(full_fov_rad=0.001, loss="huber", f_scale=2.0)`
 caps the pull of Doppler residuals beyond two measurement standard deviations.
 The default `"l2"` uses squared error. With `"cauchy"`, the pull of extreme
