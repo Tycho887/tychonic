@@ -1,21 +1,25 @@
 //! A local initializer in the projected range-rate metric, with frozen cones.
-use super::{ConstrainedRangeRateProblem, RangeRateEvaluation};
+use super::{
+    ConstrainedRangeRateProblem, coordinate_basis,
+    loss::{FitPoint, RateLoss},
+};
 use crate::kernels::{M7, Result, V7};
 pub(super) struct Start {
     pub origin: V7,
     pub basis: M7,
     pub initial: [f64; 7],
-    pub value: RangeRateEvaluation,
+    pub value: FitPoint,
     pub evaluations: usize,
 }
 
 impl Start {
     fn direction(&self) -> V7 {
-        -(self.basis.transpose() * V7::from_slice(&self.value.gradient))
+        -(self.basis.transpose() * V7::from_slice(&self.value.objective.orbit_gradient))
     }
-    fn improves(&self, candidate: &RangeRateEvaluation) -> bool {
-        candidate.rss < self.value.rss
-            && candidate.worst_violation_rad <= self.value.worst_violation_rad
+    fn improves(&self, candidate: &FitPoint) -> bool {
+        candidate.objective.cost < self.value.objective.cost
+            && candidate.orbit.pointing.worst_violation_rad
+                <= self.value.orbit.pointing.worst_violation_rad
     }
 
     // The supplied scales express typical physical corrections. In a weak
@@ -41,7 +45,12 @@ impl Start {
         None
     }
 
-    fn recenter(&mut self, model: &ConstrainedRangeRateProblem, scales: &[f64; 7]) {
+    fn recenter(
+        &mut self,
+        model: &ConstrainedRangeRateProblem,
+        loss: &RateLoss<'_>,
+        scales: &[f64; 7],
+    ) {
         let Some(step) = self.limited_step(scales) else {
             return;
         };
@@ -50,7 +59,7 @@ impl Start {
             return;
         }
         self.evaluations += 1;
-        if let Ok((value, basis)) = model.linearize(&trial, scales)
+        if let Ok((value, basis)) = linearize(model, loss, &trial, scales)
             && self.improves(&value)
         {
             self.origin = trial;
@@ -60,8 +69,23 @@ impl Start {
     }
 }
 
-pub(super) fn prepare(model: &ConstrainedRangeRateProblem, scales: &[f64; 7]) -> Result<Start> {
-    let (value, basis) = model.linearize(model.seed(), scales)?;
+fn linearize(
+    model: &ConstrainedRangeRateProblem,
+    loss: &RateLoss<'_>,
+    orbit: &V7,
+    scales: &[f64; 7],
+) -> Result<(FitPoint, M7)> {
+    let point = model.projected_orbit(orbit)?;
+    let basis = coordinate_basis(&point.rates.jacobian, scales)?;
+    Ok((loss.initial_point(point)?, basis))
+}
+
+pub(super) fn prepare(
+    model: &ConstrainedRangeRateProblem,
+    loss: &RateLoss<'_>,
+    scales: &[f64; 7],
+) -> Result<Start> {
+    let (value, basis) = linearize(model, loss, model.seed(), scales)?;
     let mut start = Start {
         origin: *model.seed(),
         basis,
@@ -76,7 +100,7 @@ pub(super) fn prepare(model: &ConstrainedRangeRateProblem, scales: &[f64; 7]) ->
         // Every evaluation uses the original station geometry and cone selection.
         for _ in 0..3 {
             let prior = start.origin;
-            start.recenter(model, scales);
+            start.recenter(model, loss, scales);
             if prior == start.origin {
                 break;
             }
@@ -88,7 +112,9 @@ pub(super) fn prepare(model: &ConstrainedRangeRateProblem, scales: &[f64; 7]) ->
     let trial = start.origin + start.basis * step;
     if step.norm() > 0. && trial[6] >= 0. {
         start.evaluations += 1;
-        if let Ok(candidate) = model.evaluate(&trial)
+        if let Ok(candidate) = model
+            .projected_orbit(&trial)
+            .and_then(|orbit| loss.initial_point(orbit))
             && start.improves(&candidate)
         {
             start.initial.copy_from_slice(step.as_slice());

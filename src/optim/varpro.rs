@@ -161,6 +161,16 @@ impl ContactBiasMap {
         self.bias_rows
     }
 
+    pub(super) fn rows_by_contact(&self) -> Vec<Vec<usize>> {
+        let mut rows = vec![Vec::new(); self.contacts()];
+        for (i, contact) in self.row_contact.iter().enumerate() {
+            if let Some(contact) = contact {
+                rows[*contact].push(i);
+            }
+        }
+        rows
+    }
+
     /// Apply `P = I - A (AᵀA)⁻¹ Aᵀ` to a residual and Jacobian in place.
     pub fn project(&self, evaluation: &mut Evaluation) -> Result<()> {
         let rows = self.row_contact.len();

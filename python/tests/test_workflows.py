@@ -397,7 +397,8 @@ def test_polars_and_optical_batches():
     )
 
 
-def test_doppler_bias_and_constrained_profiles():
+@pytest.fixture
+def contact_reference():
     reference = json.loads(
         (Path(__file__).parent / "data/contact_reference.json").read_text()
     )
@@ -421,18 +422,70 @@ def test_doppler_bias_and_constrained_profiles():
                 covariance=np.diag([(0.1 * carrier / 299792458) ** 2, 1e-6, 1e-6]),
             )
         )
+    return data, seed, np.array(reference["biases"]) * (-carrier / 299792458)
+
+
+def test_doppler_bias_and_constrained_profiles(contact_reference):
+    data, seed, expected_bias = contact_reference
     for profile in (tc.ContactBiasFit(), tc.ConstrainedFit(full_fov_rad=0.0003)):
         fit = tc.ODProblem(
             data, initial_guess=seed, force_model=FORCES, profile=profile
         ).solve()
-        np.testing.assert_allclose(fit.estimate.position_m, x[:3], atol=2, rtol=0)
-        actual = [fit.contact_bias_hz[UUID(int=i)] for i in range(3)]
         np.testing.assert_allclose(
-            actual, np.array(reference["biases"]) * (-carrier / 299792458), atol=0.05
+            fit.estimate.position_m, seed.position_m, atol=2, rtol=0
         )
+        actual = [fit.contact_bias_hz[UUID(int=i)] for i in range(3)]
+        np.testing.assert_allclose(actual, expected_bias, atol=0.05)
         if isinstance(profile, tc.ConstrainedFit):
             assert fit.estimate.covariance is None
             assert fit.max_pointing_violation_rad <= 1e-8
+            assert fit.objective_cost == fit.whitened_rss / 2
+
+
+@pytest.mark.parametrize(
+    ("loss", "expected_cost"),
+    [("l2", 400.0), ("huber", 76.0), ("cauchy", 4.0 * np.log1p(100.0))],
+)
+def test_constrained_pair_of_opposite_outliers(contact_reference, loss, expected_cost):
+    data, seed, expected_bias = contact_reference
+    batch = data.batches[0]
+    samples = replace(batch.samples, epochs=[batch.samples.epochs[0]] * 2)
+    sigma_hz = 0.1 * samples.carrier_hz / 299792458
+    data.add_joint(
+        tc.ObservationBatch(
+            samples=samples,
+            doppler_hz=batch.doppler_hz[0] + sigma_hz * np.array([-20.0, 20.0]),
+            covariance=np.array([[sigma_hz**2]]),
+        )
+    )
+    profile = tc.ConstrainedFit(full_fov_rad=0.0003, loss=loss, f_scale=2.0)
+    fit = tc.ODProblem(
+        data, initial_guess=seed, force_model=FORCES, profile=profile
+    ).solve()
+    assert fit.objective_cost == pytest.approx(expected_cost, abs=1e-4)
+    assert fit.whitened_rss == pytest.approx(800.0, abs=1e-4)
+    actual = [fit.contact_bias_hz[UUID(int=i)] for i in range(3)]
+    np.testing.assert_allclose(actual, expected_bias, atol=0.05)
+    assert fit.max_pointing_violation_rad <= 1e-8
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("loss", "l1"),
+        ("f_scale", 0.0),
+        ("f_scale", -1.0),
+        ("f_scale", np.inf),
+        ("f_scale", np.nan),
+    ],
+)
+def test_constrained_rejects_invalid_loss_options(contact_reference, setting, value):
+    data, seed, _ = contact_reference
+    with pytest.raises(ValueError, match=setting):
+        profile = tc.ConstrainedFit(full_fov_rad=0.0003, **{setting: value})
+        tc.ODProblem(
+            data, initial_guess=seed, force_model=FORCES, profile=profile
+        ).solve()
 
 
 @pytest.mark.parametrize(

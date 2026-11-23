@@ -218,7 +218,8 @@ tc.ContactBiasFit(*, max_iterations=None, fit_drag=False,
 tc.PassiveRFFit(*, max_iterations=None, frequency_offset_hz, phase_offset_rad,
                 drift_correlation_s, drift_sigma_rad, fit_drag=False,
                 phase_baseline_sigma_m=None, differential_baseline_sigma_m=None)
-tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3)
+tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3,
+                  loss="l2", f_scale=1.0)
 ```
 
 `OptimizerProfile` is the settings base. Select a concrete profile for `ODProblem`. Each accepts an iteration limit (`None` uses the solver default). Where present, `fit_drag` adds drag to the fitted parameters. Its initial value comes from the guess or the force model's fixed drag.
@@ -230,13 +231,20 @@ tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3)
 | `PassiveRFFit` | Fit Doppler with optional continuous phase, and optionally differential Doppler alongside phase. Supply a diagonal weighted orbit prior, Gaussian priors on frequency (Hz) and phase (rad) offsets, and the correlation time (s) and stationary sigma (rad) of the phase drift. Optional baseline sigmas are three ENU standard deviations in metres for fitting the corresponding baseline corrections. Batches share the carrier, channels, and measurement covariance. In the three-channel case Doppler and differential Doppler share the antenna-1 noise. |
 | `ConstrainedFit` | Fit orbit, drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
 
+For example, `tc.ConstrainedFit(full_fov_rad=0.001, loss="huber", f_scale=2.0)`
+caps the pull of Doppler residuals beyond two measurement standard deviations.
+The default `"l2"` uses squared error. With `"cauchy"`, the pull of extreme
+outliers falls toward zero and the local solution can depend on the initial
+orbit. Both robust losses apply to the orbit and contact biases. The scale
+must be finite and positive. [Loss formulas](constrained_range_rate.md)
+
 ### FitResult
 
 ```text
 tc.FitResult(*, estimate, last_contributing_epoch, used_weighted_prior, whitened_rss,
              iterations, covariance_method=None, rank=None, contact_bias_hz={},
              rf_parameters={}, rf_covariance=None, phase_drift_rad=None,
-             max_pointing_violation_rad=None)
+             max_pointing_violation_rad=None, objective_cost=None)
 ```
 
 Read these fields on the result of `solve()`. The two empty mappings shown above are created separately for each result.
@@ -250,6 +258,7 @@ Read these fields on the result of `solve()`. The two empty mappings shown above
 | `contact_bias_hz` | Fitted Doppler biases keyed by contact UUID |
 | `rf_parameters`, `rf_covariance`, `phase_drift_rad` | Full passive RF fit keyed by parameter name, covariance in that key order, and phase drift in input row order |
 | `max_pointing_violation_rad` | Worst retained pointing-cone violation in a constrained fit, in radians |
+| `objective_cost` | Sum of the selected loss at the constrained fit's returned orbit and biases. With `"l2"` it equals `whitened_rss / 2`. Other profiles return `None`. |
 
 ## Update a spacecraft catalogue
 

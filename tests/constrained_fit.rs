@@ -50,6 +50,86 @@ fn rust_solver_recovers_infeasible_seed() {
     assert!(result.worst_violation_rad <= 1e-8);
     assert!(result.rss < 0.05, "RSS {}", result.rss);
     assert!((result.parameters[6] - fixture.truth[6]).abs() < 0.002);
+    let explicit = fit_constrained_range_rate(
+        &model,
+        &FitOptions {
+            loss: Loss::L2,
+            f_scale: 3.,
+            ..FitOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.parameters, explicit.parameters);
+    assert_eq!(result.biases, explicit.biases);
+    assert_eq!(result.rss, explicit.rss);
+    assert_eq!(explicit.objective_cost, 0.5 * result.rss);
+    assert_eq!(result.worst_violation_rad, explicit.worst_violation_rad);
+}
+
+#[test]
+fn robust_losses_fit_orbit_and_bias_with_a_gross_rate_outlier() {
+    use tychonic::kernels::{PreparedBatch, PreparedGeometry};
+    use tychonic::numeris::DynVector;
+    use tychonic::optim::ODProblem;
+
+    let mut f = Fixture::new();
+    f.rates[24].range_rate += 3.;
+    let model = f.model(PointingSelection::default(), 0.0006);
+    let times: Vec<_> = f.rates.iter().map(|r| r.time).collect();
+    let sites: Vec<_> = f.rates.iter().map(|r| r.station).collect();
+    let raw = PreparedBatch::range_rate(
+        PreparedGeometry::new(&times, &sites).unwrap(),
+        f.rates.iter().map(|r| r.range_rate).collect(),
+        1.,
+    )
+    .unwrap();
+    let observations = ODProblem::new(f.config(), vec![raw]).unwrap();
+    // Compare all three at a stationarity tolerance attainable with the
+    // propagated derivatives and the large residual retained by L2.
+    let options = FitOptions {
+        tolerance: 1e-3,
+        f_scale: 1.5,
+        ..Default::default()
+    };
+    let l2 = fit_constrained_range_rate(&model, &options).unwrap();
+    let position_error =
+        |fit: &ConstrainedFit| (fit.parameters - f.truth).block::<3, 1>(0, 0).norm();
+    let bias_error = |fit: &ConstrainedFit| (fit.biases[&f.rates[24].contact] - f.biases[1]).abs();
+    let scale = options.f_scale;
+    for loss in [Loss::Huber, Loss::Cauchy] {
+        let fit = fit_constrained_range_rate(&model, &FitOptions { loss, ..options })
+            .unwrap_or_else(|e| panic!("{loss:?}: {e}"));
+        assert!(fit.worst_violation_rad <= 1e-8 && fit.parameters[6] >= 0.);
+        assert!(
+            position_error(&fit) < position_error(&l2),
+            "{loss:?}: position {} vs {}",
+            position_error(&fit),
+            position_error(&l2)
+        );
+        assert!(
+            bias_error(&fit) < bias_error(&l2),
+            "{loss:?}: bias {} vs {}",
+            bias_error(&fit),
+            bias_error(&l2)
+        );
+
+        let rates = observations
+            .evaluate(&DynVector::from_slice(fit.parameters.as_slice()))
+            .unwrap();
+        let mut rss = 0.;
+        let mut cost = 0.;
+        for (i, row) in f.rates.iter().enumerate() {
+            let r = (rates.residual[i] + fit.biases[&row.contact]) / f.sigmas[i];
+            rss += r * r;
+            cost += match loss {
+                Loss::Huber if r.abs() > scale => scale * (r.abs() - scale / 2.),
+                Loss::Cauchy => 0.5 * scale.powi(2) * (r / scale).powi(2).ln_1p(),
+                _ => 0.5 * r * r,
+            };
+        }
+        assert!((fit.rss - rss).abs() < 1e-7 * (1. + rss));
+        assert!((fit.objective_cost - cost).abs() < 1e-7 * (1. + cost));
+    }
 }
 
 #[test]

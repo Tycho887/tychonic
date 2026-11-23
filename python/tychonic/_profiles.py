@@ -120,23 +120,30 @@ def _contacts(problem, config, guess):
     for batch in problem.data.batches:
         _contact_rows(batch, carriers, rates, angles, sigmas)
     hard = isinstance(p, api.ConstrainedFit)
-    n = p.pointings_per_contact if hard else None
-    x, cov, bias, rss, it, epoch, violation = _native.contacts(
+    if hard:
+        options = dict(
+            fov=p.full_fov_rad,
+            near=None if p.pointings_per_contact == "all" else p.pointings_per_contact,
+            loss=p.loss,
+            f_scale=p.f_scale,
+        )
+    else:
+        options = dict(
+            tolerances=(p.gradient_tolerance, p.step_tolerance, p.cost_tolerance)
+        )
+    x, cov, bias, rss, it, epoch, violation, cost = _native.contacts(
         config,
         guess,
         rates,
         angles,
         (1.0, 1.0) if hard else _soft_noise(sigmas),
         p.max_iterations,
-        p.full_fov_rad if hard else None,
-        None if n == "all" else n,
-        tolerances=None
-        if hard
-        else (p.gradient_tolerance, p.step_tolerance, p.cost_tolerance),
+        **options,
     )
     details = dict(
         contact_bias_hz={UUID(k): -v * carriers[UUID(k)] / _C for k, v in bias},
         max_pointing_violation_rad=violation,
+        objective_cost=cost,
         covariance_method=None if hard else "residual_scaled_schur",
     )
     return _Fit(

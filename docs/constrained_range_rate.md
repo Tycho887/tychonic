@@ -32,11 +32,40 @@ constructing the config.
 A contact ID identifies one pass at a single fixed station. Use a separate ID
 for each pass, including repeat visits to the same site. Every range-rate row
 enters the objective. Supply a common standard deviation in m/s or a slice of
-positive sigmas aligned with those rows. At every trial orbit, the optimal
+positive sigmas aligned with those rows. With the default L2 loss, the optimal
 constant bias added to the rate prediction is the weighted mean of observed
 minus predicted range rate within the pass, using weights 1/σ². A contact
 with one rate has zero weight on the orbit after projection. Estimating drag
 requires sufficient time separation and rate geometry across the arc.
+
+To reduce the pull of bad range rates, select a loss and scale on the fit.
+
+```rust
+use tychonic::optim::constrained::Loss;
+
+let options = FitOptions { loss: Loss::Huber, f_scale: 2.0, ..FitOptions::default() };
+let fit = fit_constrained_range_rate(&problem, &options)?;
+```
+
+Existing Rust struct literals that specify every `FitOptions` field can add
+`..FitOptions::default()` to inherit the default loss and scale.
+
+For each reading, let `r = (predicted_rate + contact_bias - observed_rate) / sigma`
+and `s = f_scale`. The solver minimizes the sum of these per-reading costs.
+
+| Loss | Cost | Effect of a large residual |
+| --- | --- | --- |
+| `Loss::L2` | `r² / 2` | Pull grows in proportion to the residual. |
+| `Loss::Huber` | `r² / 2` up to `abs(r) = s`, then `s * (abs(r) - s/2)` | Pull is capped at `s`. |
+| `Loss::Cauchy` | `(s² / 2) * ln(1 + (r/s)²)` | Pull falls toward zero. |
+
+`f_scale` must be finite and positive and defaults to `1.0`. For Huber,
+`2.0` puts the transition at twice each reading's own standard deviation.
+The L2 cost is independent of the scale. Huber and Cauchy jointly fit the
+orbit and the contact biases, starting each multi-reading bias at the median
+observed-minus-predicted rate for its pass. Cauchy is nonconvex and the
+solution can depend on the initial orbit. The prepared model's `evaluate`
+and `linearize` methods report the projected L2 evaluation.
 
 Supply each boresight as a `ContactPointing` with its contact, station, epoch,
 azimuth clockwise from north, and elevation, both in radians. FOV is the **full
@@ -62,7 +91,7 @@ coordinates at the seed. Its QR factorization includes a small diagonal block
 to bound steps in weak directions. When the proposed correction exceeds five
 units in the scaled Euclidean norm, the initializer damps the step and can
 relinearize at up to three successively improved orbits. It also checks a
-final Gauss–Newton trial. Every accepted trial reduces projected RSS and
+final trial step. Every accepted trial reduces the selected objective and
 preserves or improves angular feasibility. The station geometry and selected
 pointing epochs stay fixed throughout initialization.
 The solver uses limited-memory Hessians. After a numerical failure it can retry
@@ -72,8 +101,10 @@ scaled solver tolerance is `1e-5`; the independent final angular tolerance is
 propagated derivatives over the arc.
 
 The result includes the physical state, biases keyed by contact, whitened
-range-rate RSS, selected pointings, solver status and iteration count,
+range-rate RSS, objective cost, selected pointings, solver status and iteration count,
 sensitivity evaluation count, and maximum positive angular excess in radians.
+`rss` sums the squared whitened residuals at the returned orbit and biases.
+`objective_cost` sums the selected loss there and equals `rss / 2` for L2.
 Only the selected pointings define feasibility. Re-evaluate an `All` model at
 the fitted parameters to check the omitted directions. The fitter accepts
 optimal and acceptable solver terminations after checking angular feasibility.

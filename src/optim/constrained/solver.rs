@@ -1,7 +1,8 @@
 //! Rust interior-point batch fitting for seven-dimensional state and drag.
 use super::{
-    ConstrainedRangeRateProblem, ContactPointing, DEFAULT_SCALES, RangeRateEvaluation, SolveStatus,
+    ConstrainedRangeRateProblem, ContactPointing, DEFAULT_SCALES, Loss, SolveStatus,
     initialization,
+    loss::{FitPoint, RateLoss},
 };
 use crate::kernels::{KernelError, M7, V7};
 use crate::optim::ContactId;
@@ -11,6 +12,9 @@ use std::{cell::Cell, collections::BTreeMap, fmt};
 /// Tolerances apply to the scaled NLP and the final physical cone check respectively.
 #[derive(Debug)]
 pub struct FitOptions {
+    pub loss: Loss,
+    /// Transition scale in whitened range-rate units (measurement standard deviations).
+    pub f_scale: f64,
     pub scales: [f64; 7],
     pub max_iterations: usize,
     pub tolerance: f64,
@@ -19,6 +23,8 @@ pub struct FitOptions {
 impl Default for FitOptions {
     fn default() -> Self {
         Self {
+            loss: Loss::L2,
+            f_scale: 1.,
             scales: DEFAULT_SCALES,
             max_iterations: 200,
             tolerance: 1e-5,
@@ -32,6 +38,8 @@ pub struct ConstrainedFit {
     pub parameters: V7,
     pub biases: BTreeMap<ContactId, f64>,
     pub rss: f64,
+    /// Sum of the selected loss evaluated at the returned orbit and biases.
+    pub objective_cost: f64,
     pub pointings: Vec<ContactPointing>,
     pub status: SolveStatus,
     pub iterations: usize,
@@ -98,23 +106,28 @@ impl From<KernelError> for FitError {
 
 #[derive(Default)]
 struct Cache {
-    point: Option<([f64; 7], RangeRateEvaluation)>,
+    point: Option<([f64; 7], FitPoint)>,
     error: Option<KernelError>,
     evaluations: usize,
 }
 
 struct Adapter<'a> {
     model: &'a ConstrainedRangeRateProblem,
+    loss: RateLoss<'a>,
     origin: V7,
     basis: M7,
-    initial: [f64; 7],
+    initial: Vec<f64>,
     // ripopt requires shared callback receivers. Each sequential solve owns this cache.
     cache: Cell<Cache>,
 }
 
 impl<'a> Adapter<'a> {
-    fn new(model: &'a ConstrainedRangeRateProblem, scales: &[f64; 7]) -> Result<Self, KernelError> {
-        let start = initialization::prepare(model, scales)?;
+    fn new(
+        model: &'a ConstrainedRangeRateProblem,
+        options: &FitOptions,
+    ) -> Result<Self, KernelError> {
+        let loss = RateLoss::new(model, options.loss, options.f_scale);
+        let start = initialization::prepare(model, &loss, &options.scales)?;
         let initialization::Start {
             origin,
             basis,
@@ -122,6 +135,8 @@ impl<'a> Adapter<'a> {
             value,
             evaluations,
         } = start;
+        let mut coordinates = initial.to_vec();
+        coordinates.extend_from_slice(&value.offsets);
         let cache = Cache {
             point: Some((initial, value)),
             evaluations,
@@ -129,9 +144,10 @@ impl<'a> Adapter<'a> {
         };
         Ok(Self {
             model,
+            loss,
             origin,
             basis,
-            initial,
+            initial: coordinates,
             cache: cache.into(),
         })
     }
@@ -150,23 +166,38 @@ impl<'a> Adapter<'a> {
         result
     }
 
-    fn read(&self, x: &[f64], write: impl FnOnce(&RangeRateEvaluation)) -> bool {
-        let Ok(key) = <&[f64; 7]>::try_from(x) else {
+    fn refresh(
+        &self,
+        cache: &mut Cache,
+        key: &[f64; 7],
+        offsets: &[f64],
+    ) -> Result<(), KernelError> {
+        if let Some((previous, point)) = &mut cache.point
+            && previous == key
+        {
+            if point.offsets != offsets {
+                point.objective = self.loss.evaluate(&point.orbit.rates, offsets)?;
+                point.offsets.copy_from_slice(offsets);
+            }
+            return Ok(());
+        }
+        cache.evaluations += 1;
+        let orbit = self.model.projected_orbit(&self.physical(key))?;
+        cache.point = Some((*key, self.loss.point(orbit, offsets.to_vec())?));
+        Ok(())
+    }
+
+    fn read(&self, x: &[f64], write: impl FnOnce(&FitPoint)) -> bool {
+        let Some((key, offsets)) = x.split_first_chunk::<7>() else {
             return false;
         };
+        if x.len() != self.initial.len() {
+            return false;
+        }
         let mut cache = self.cache.take();
-        if cache.point.as_ref().map(|p| &p.0) != Some(key) {
-            cache.evaluations += 1;
-            match self.model.evaluate(&self.physical(key)) {
-                Ok(value) => {
-                    cache.point = Some((*key, value));
-                    cache.error = None;
-                }
-                Err(e) => {
-                    cache.point = None;
-                    cache.error = Some(e);
-                }
-            }
+        cache.error = self.refresh(&mut cache, key, offsets).err();
+        if cache.error.is_some() {
+            cache.point = None;
         }
         let valid = cache.point.is_some();
         if let Some((_, value)) = &cache.point {
@@ -178,7 +209,7 @@ impl<'a> Adapter<'a> {
 }
 impl NlpProblem for Adapter<'_> {
     fn num_variables(&self) -> usize {
-        7
+        self.initial.len()
     }
     fn num_constraints(&self) -> usize {
         self.model.selected_pointings().len()
@@ -196,14 +227,16 @@ impl NlpProblem for Adapter<'_> {
         x.copy_from_slice(&self.initial);
     }
     fn objective(&self, x: &[f64], _: bool, out: &mut f64) -> bool {
-        self.read(x, |v| *out = v.rss * 0.5)
+        self.read(x, |v| *out = v.objective.cost)
     }
     fn gradient(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
-        self.read(x, |v| self.scaled_gradient(&v.gradient, out))
-            && out.iter().all(|v| v.is_finite())
+        self.read(x, |v| {
+            self.scaled_gradient(&v.objective.orbit_gradient, &mut out[..7]);
+            out[7..].copy_from_slice(&v.objective.bias_gradient);
+        }) && out.iter().all(|v| v.is_finite())
     }
     fn constraints(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
-        self.read(x, |v| out.copy_from_slice(&v.cone_values))
+        self.read(x, |v| out.copy_from_slice(&v.orbit.pointing.cone_values))
     }
     fn jacobian_structure(&self) -> (Vec<usize>, Vec<usize>) {
         (0..self.num_constraints())
@@ -212,7 +245,12 @@ impl NlpProblem for Adapter<'_> {
     }
     fn jacobian_values(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
         self.read(x, |v| {
-            for (row, jac) in out.as_chunks_mut::<7>().0.iter_mut().zip(&v.cone_jacobian) {
+            for (row, jac) in out
+                .as_chunks_mut::<7>()
+                .0
+                .iter_mut()
+                .zip(&v.orbit.pointing.cone_jacobian)
+            {
                 self.scaled_gradient(jac, row);
             }
         }) && out.iter().all(|v| v.is_finite())
@@ -225,7 +263,7 @@ impl NlpProblem for Adapter<'_> {
     }
 }
 
-/// Minimize projected range-rate RSS with hard circular FOV constraints.
+/// Minimize the selected range-rate loss with hard circular FOV constraints.
 pub fn fit_constrained_range_rate(
     model: &ConstrainedRangeRateProblem,
     options: &FitOptions,
@@ -238,7 +276,7 @@ pub fn fit_constrained_range_rate(
             time: a.time,
         });
     }
-    let mut adapter = Adapter::new(model, &options.scales)?;
+    let mut adapter = Adapter::new(model, options)?;
     let mut settings = SolverOptions {
         hessian_approximation_lbfgs: true,
         enable_preprocessing: false,
@@ -266,28 +304,40 @@ pub fn fit_constrained_range_rate(
             .map(FitError::from)
             .unwrap_or_else(failure));
     }
-    let key = result.x.as_slice().try_into().map_err(|_| failure())?;
+    let key = result.x.first_chunk::<7>().ok_or_else(failure)?;
     let parameters = adapter.physical(key);
-    adapter.read(key, |_| {});
+    let valid = adapter.read(&result.x, |_| {});
     let cache = adapter.cache.into_inner();
     let (_, evaluation) = cache
         .point
+        .filter(|_| valid)
         .ok_or_else(|| cache.error.map(FitError::from).unwrap_or_else(failure))?;
-    if parameters[6] < 0. || evaluation.worst_violation_rad > options.angular_tolerance_rad {
+    let worst_violation_rad = evaluation.orbit.pointing.worst_violation_rad;
+    if parameters[6] < 0. || worst_violation_rad > options.angular_tolerance_rad {
         return Err(FitError::InfeasibleResult {
             drag: parameters[6],
-            worst_violation_rad: evaluation.worst_violation_rad,
+            worst_violation_rad,
         });
     }
     Ok(ConstrainedFit {
         parameters,
-        biases: evaluation.biases,
-        rss: evaluation.rss,
+        biases: model
+            .contacts
+            .iter()
+            .copied()
+            .zip(
+                adapter
+                    .loss
+                    .physical_biases(evaluation.orbit.mean_biases, &evaluation.offsets)?,
+            )
+            .collect(),
+        rss: evaluation.objective.rss,
+        objective_cost: evaluation.objective.cost,
         pointings: model.selected_pointings().copied().collect(),
         status: result.status,
         iterations: result.iterations,
         sensitivity_evaluations: cache.evaluations,
-        worst_violation_rad: evaluation.worst_violation_rad,
+        worst_violation_rad,
     })
 }
 
@@ -313,6 +363,9 @@ fn solve_with_barrier_retry(
 }
 
 fn validate_options(options: &FitOptions) -> Result<(), FitError> {
+    if !options.f_scale.is_finite() || options.f_scale <= 0. {
+        return Err(KernelError::InvalidInput("f_scale must be finite and positive").into());
+    }
     if !(options.scales.iter().all(|s| s.is_finite() && *s > 0.)
         && options.tolerance.is_finite()
         && options.tolerance > 0.
@@ -328,6 +381,103 @@ fn validate_options(options: &FitOptions) -> Result<(), FitError> {
 mod tests {
     use super::*;
     use crate::{kernels::*, optim::ContactRangeRate, satkit::Instant};
+
+    fn model_with_unequal_sigmas() -> ConstrainedRangeRateProblem {
+        use crate::{numeris::DynVector, satkit::Duration};
+        let epoch = Instant::from_date(2024, 1, 1).unwrap();
+        let times = [0., 10., 30., 60., 90.].map(|s| epoch + Duration::from_seconds(s));
+        let site = GroundStation {
+            lat_deg: 25.,
+            lon_deg: -70.,
+            alt_m: 100.,
+        };
+        let seed = V7::from_slice(&[6.7e6, 0., 0., 0., 7600., 400., 0.02]);
+        let config = PropagationConfig::new(
+            epoch,
+            od_prop_settings(),
+            ParameterMode::StateAndDrag { delta_cd: 1e-4 },
+        )
+        .unwrap();
+        let sens = config
+            .sample(&DynVector::from_slice(seed.as_slice()), &times)
+            .unwrap();
+        let geometry = PreparedGeometry::new(&times, &[site; 5]).unwrap();
+        let mut rates = Vec::new();
+        for (i, station) in geometry.iter_rows().enumerate() {
+            let state = &sens.states()[i];
+            let predicted = range_rate_partial(
+                &r_of(state),
+                &v_of(state),
+                station.position(),
+                station.velocity(),
+            )
+            .unwrap()
+            .0;
+            rates.push(ContactRangeRate {
+                contact: ContactId::new(if i == 1 { 1 } else { 0 }),
+                station: site,
+                time: times[i],
+                range_rate: predicted + [0.4, -10., 1.3, 0.1, 0.3][i],
+            });
+        }
+        ConstrainedRangeRateProblem::new(
+            config,
+            seed,
+            &rates,
+            &[0.1, 0.4, 0.12, 0.2, 0.08],
+            &[],
+            1.,
+            Default::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn joint_gradients_and_bias_only_cache_refresh() {
+        let model = model_with_unequal_sigmas();
+        for loss in [Loss::Huber, Loss::Cauchy] {
+            let rates = RateLoss::new(&model, loss, 1.5);
+            let seed = rates
+                .initial_point(model.projected_orbit(model.seed()).unwrap())
+                .unwrap();
+            let biases = rates
+                .physical_biases(seed.orbit.mean_biases, &seed.offsets)
+                .unwrap();
+            assert!((biases[0] - 0.35).abs() < 1e-8);
+            assert!((biases[1] + 10.).abs() < 1e-8);
+            let options = FitOptions {
+                loss,
+                f_scale: 1.5,
+                ..Default::default()
+            };
+            let mut adapter = Adapter::new(&model, &options).unwrap();
+            // Only the multi-reading pass adds a variable.
+            assert_eq!(adapter.num_variables(), 8);
+            let mut x = [0.; 8];
+            adapter.initial_point(&mut x);
+            let calls = adapter.cache.get_mut().evaluations;
+            let mut gradient = [0.; 8];
+            x[7] += 0.5;
+            assert!(adapter.gradient(&x, true, &mut gradient));
+            assert_eq!(calls, adapter.cache.get_mut().evaluations);
+            for k in 0..8 {
+                let mut plus = x;
+                let mut minus = x;
+                let h = 1e-3;
+                plus[k] += h;
+                minus[k] -= h;
+                let (mut high, mut low) = (0., 0.);
+                assert!(adapter.objective(&plus, true, &mut high));
+                assert!(adapter.objective(&minus, true, &mut low));
+                let fd = (high - low) / (2. * h);
+                assert!(
+                    (gradient[k] - fd).abs() < 2e-4 + 1e-3 * fd.abs(),
+                    "{loss:?} column {k}: {} vs {fd}",
+                    gradient[k]
+                );
+            }
+        }
+    }
 
     #[test]
     fn callbacks_share_exact_key_and_invalidate_failed_refresh() {
@@ -359,7 +509,7 @@ mod tests {
             Default::default(),
         )
         .unwrap();
-        let mut adapter = Adapter::new(&model, &DEFAULT_SCALES).unwrap();
+        let mut adapter = Adapter::new(&model, &FitOptions::default()).unwrap();
         let mut x = [0.; 7];
         let mut f = -1.;
         assert!(adapter.objective(&x, true, &mut f));

@@ -833,10 +833,15 @@ class PassiveRFFit(OptimizerProfile):
 
 @dataclass(frozen=True, kw_only=True)
 class ConstrainedFit(OptimizerProfile):
-    """Fit orbit, drag and contact biases within hard circular pointing bounds."""
+    """Fit orbit, drag and contact biases within hard circular pointing bounds.
+
+    f_scale sets the Huber or Cauchy scale in measurement standard deviations.
+    """
 
     full_fov_rad: float
     pointings_per_contact: int | Literal["all"] = 3
+    loss: Literal["l2", "huber", "cauchy"] = "l2"
+    f_scale: float = 1.0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -861,6 +866,7 @@ class FitResult:
     rf_covariance: FloatArray | None = None
     phase_drift_rad: FloatArray | None = None
     max_pointing_violation_rad: float | None = None
+    objective_cost: float | None = None
 
     @property
     def output_epoch(self) -> Epoch:

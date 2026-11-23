@@ -1,12 +1,14 @@
-//! Fit range rates with projected contact biases and hard pointing cones.
+//! Fit range rates with contact biases and hard pointing cones.
 use super::{ContactBiasMap, ContactId, ContactRangeRate};
 use crate::kernels::*;
 use numeris::{DynMatrix, DynVector, Matrix};
 use satkit::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 mod initialization;
+mod loss;
 mod selection;
 mod solver;
+pub use loss::Loss;
 pub use ripopt::SolveStatus;
 pub use solver::{ConstrainedFit, FitError, FitOptions, fit_constrained_range_rate};
 
@@ -61,6 +63,32 @@ pub struct RangeRateEvaluation {
     pub cone_values: Vec<f64>,
     pub cone_jacobian: Vec<[f64; 7]>,
     pub worst_violation_rad: f64,
+}
+
+struct PointingEvaluation {
+    cone_values: Vec<f64>,
+    cone_jacobian: Vec<[f64; 7]>,
+    worst_violation_rad: f64,
+}
+
+struct ProjectedOrbit {
+    rates: Evaluation,
+    mean_biases: Vec<f64>,
+    pointing: PointingEvaluation,
+}
+
+impl ProjectedOrbit {
+    fn into_l2_evaluation(self, contacts: &[ContactId]) -> Result<RangeRateEvaluation> {
+        let value = loss::RateObjective::l2(&self.rates)?;
+        Ok(RangeRateEvaluation {
+            rss: value.rss,
+            gradient: value.orbit_gradient,
+            biases: contacts.iter().copied().zip(self.mean_biases).collect(),
+            cone_values: self.pointing.cone_values,
+            cone_jacobian: self.pointing.cone_jacobian,
+            worst_violation_rad: self.pointing.worst_violation_rad,
+        })
+    }
 }
 
 /// Immutable measurements, projected-bias design, and fixed constraint schedule.
@@ -171,9 +199,10 @@ impl ConstrainedRangeRateProblem {
         None
     }
 
-    /// One dense sensitivity schedule serves every rate and selected cone.
+    /// Evaluate the projected L2 objective and pointing cones at a given orbit.
     pub fn evaluate(&self, parameters: &V7) -> Result<RangeRateEvaluation> {
-        Ok(self.evaluate_with_rates(parameters)?.0)
+        self.projected_orbit(parameters)?
+            .into_l2_evaluation(&self.contacts)
     }
 
     /// Compute the evaluation and an upper-triangular physical correction
@@ -188,47 +217,31 @@ impl ConstrainedRangeRateProblem {
                 "expected positive finite parameter scales",
             ));
         }
-        let (value, rates) = self.evaluate_with_rates(parameters)?;
-        let basis = coordinate_basis(&rates.jacobian, scales)?;
-        Ok((value, basis))
+        let orbit = self.projected_orbit(parameters)?;
+        let basis = coordinate_basis(&orbit.rates.jacobian, scales)?;
+        Ok((orbit.into_l2_evaluation(&self.contacts)?, basis))
     }
 
-    fn evaluate_with_rates(&self, parameters: &V7) -> Result<(RangeRateEvaluation, Evaluation)> {
+    fn projected_orbit(&self, parameters: &V7) -> Result<ProjectedOrbit> {
         let sens = self
             .config
             .sample(&DynVector::from_slice(parameters.as_slice()), &self.epochs)?;
         let mut rates = self.rate_evaluation(&sens)?;
-        let biases = self
-            .contacts
-            .iter()
-            .copied()
-            .zip(self.bias_map.solve(&rates.residual)?)
-            .collect();
+        let mean_biases = self.bias_map.solve(&rates.residual)?;
         self.bias_map.project(&mut rates)?;
-        let rss = rates.rss();
-        let gradient: [f64; 7] = std::array::from_fn(|k| {
-            (0..self.rates.len())
-                .map(|i| rates.jacobian[(i, k)] * rates.residual[i])
-                .sum()
-        });
-        if !rss.is_finite() || !gradient.iter().all(|v| v.is_finite()) {
-            return Err(KernelError::Numerical(
-                "nonfinite projected objective or gradient",
-            ));
-        }
-        let mut out = RangeRateEvaluation {
-            rss,
-            gradient,
-            biases,
+        Ok(ProjectedOrbit {
+            mean_biases,
+            rates,
+            pointing: self.evaluate_cones(&sens)?,
+        })
+    }
+
+    fn evaluate_cones(&self, sens: &Sensitivities) -> Result<PointingEvaluation> {
+        let mut out = PointingEvaluation {
             cone_values: Vec::with_capacity(self.cones.len()),
             cone_jacobian: Vec::with_capacity(self.cones.len()),
             worst_violation_rad: 0.,
         };
-        self.evaluate_cones(&sens, &mut out)?;
-        Ok((out, rates))
-    }
-
-    fn evaluate_cones(&self, sens: &Sensitivities, out: &mut RangeRateEvaluation) -> Result<()> {
         for cone in &self.cones {
             let sample = sample_at(sens, cone.epoch)?;
             let position = station_at(&self.geometry, cone.station_row)?.position();
@@ -242,7 +255,7 @@ impl ConstrainedRangeRateProblem {
             out.cone_jacobian.push(std::array::from_fn(|k| jac[(0, k)]));
             out.worst_violation_rad = out.worst_violation_rad.max(angle - self.half_angle);
         }
-        Ok(())
+        Ok(out)
     }
 
     fn rate_evaluation(&self, sens: &Sensitivities) -> Result<Evaluation> {

@@ -219,8 +219,18 @@ def contacts(
     fov: float | None = None,
     near: int | None = None,
     tolerances: tuple[float | None, float | None, float | None] | None = None,
+    *,
+    loss: str = "l2",
+    f_scale: float = 1.0,
 ) -> tuple[
-    list[float], Rows | None, list[tuple[str, float]], float, int, str, float | None
+    list[float],
+    Rows | None,
+    list[tuple[str, float]],
+    float,
+    int,
+    str,
+    float | None,
+    float | None,
 ]: ...
 def passive(
     config: NativePropagation,
