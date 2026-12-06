@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "tychonic-python"
-version = "0.2.6-rc.3"
+version = "0.2.8-dev.1"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"

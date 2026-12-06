@@ -222,6 +222,7 @@ def contacts(
     *,
     loss: str = "l2",
     f_scale: float = 1.0,
+    prior: tuple | None = None,
 ) -> tuple[
     list[float],
     Rows | None,

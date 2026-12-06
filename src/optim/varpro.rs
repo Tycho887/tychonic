@@ -1,6 +1,6 @@
 //! Variable projection for per-contact constant range-rate biases.
 mod robust;
-pub use robust::{RobustContactFit, fit_robust_contacts};
+pub use robust::{RobustContactFit, fit_huber_contacts_map, fit_robust_contacts};
 
 use super::{CovarianceError, FitError, ODProblem, parameter_covariance, run_lm};
 use crate::kernels::{

@@ -123,7 +123,11 @@ def _contacts(problem, config, guess):
             f_scale=p.f_scale,
         )
     else:
+        prior = problem.weighted_prior
         options = dict(
+            prior=None
+            if prior is None
+            else (prior._parameters(False), prior.covariance),
             tolerances=(p.gradient_tolerance, p.step_tolerance, p.cost_tolerance),
             loss=p.loss,
             f_scale=p.f_scale,

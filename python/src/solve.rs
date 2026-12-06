@@ -98,16 +98,22 @@ fn add_fit_prior(
     let Some((mean, p)) = prior else {
         return Ok(problem);
     };
+    let (mean, covariance) = prior_parameters(mean, p)?;
+    problem.with_prior(mean, &covariance).map_err(kernel_error)
+}
+
+pub(crate) fn prior_parameters(
+    mean: Vec<f64>,
+    p: Rows,
+) -> PyResult<(DynVector<f64>, DynMatrix<f64>)> {
     let n = mean.len();
     if p.len() != n || p.iter().any(|r| r.len() != n) {
         return Err(PyValueError::new_err("prior covariance dimensions"));
     }
-    problem
-        .with_prior(
-            DynVector::from_vec(mean),
-            &DynMatrix::from_fn(n, n, |i, j| p[i][j]),
-        )
-        .map_err(kernel_error)
+    Ok((
+        DynVector::from_vec(mean),
+        DynMatrix::from_fn(n, n, |i, j| p[i][j]),
+    ))
 }
 
 fn solve_calibrated(

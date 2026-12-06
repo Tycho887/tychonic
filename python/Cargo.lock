@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "tychonic-python"
-version = "0.2.6-rc.3"
+version = "0.2.8-dev.1"
 dependencies = [
  "numpy",
  "pyo3",

@@ -763,3 +763,71 @@ def test_robust_contact_reports_rank_and_iteration_failures(contact_reference):
             force_model=FORCES,
             profile=tc.ContactBiasFit(loss="cauchy"),
         ).solve()
+
+
+def test_huber_contact_full_prior_cost_and_recovery(contact_reference):
+    data, seed, _ = contact_reference
+    b = data.batches[0]
+    single = tc.JobData(KEY)
+    single.add_joint(
+        tc.ObservationBatch(
+            samples=replace(b.samples, epochs=b.samples.epochs[:1]),
+            doppler_hz=b.doppler_hz[:1],
+            covariance=np.eye(1),
+        )
+    )
+    seed = replace(seed, drag_m2_kg=None)
+    covariance = np.diag([4.0, 9.0, 16.0, 0.01, 0.02, 0.04])
+    covariance[1, 3] = covariance[3, 1] = 0.24
+    offset = np.array([4.0, -12.0, 7.0, 0.1, -0.15, 0.08])
+    prior = replace(
+        seed,
+        position_m=seed.position_m + offset[:3],
+        velocity_m_s=seed.velocity_m_s + offset[3:],
+        covariance=covariance,
+    )
+    problem = tc.ODProblem(
+        single,
+        initial_guess=seed,
+        weighted_prior=prior,
+        force_model=FORCES,
+        profile=tc.ContactBiasFit(loss="huber"),
+    )
+    # One freely fitted contact offset absorbs the single Doppler residual.
+    initial = replace(
+        problem, profile=replace(problem.profile, gradient_tolerance=1e20)
+    ).solve()
+    assert initial.objective_cost == pytest.approx(
+        0.5 * offset @ np.linalg.solve(covariance, offset)
+    )
+    fit = problem.solve()
+    assert fit.used_weighted_prior and fit.estimate.covariance is None
+    np.testing.assert_allclose(
+        fit.estimate.position_m, prior.position_m, atol=0.001, rtol=0
+    )
+    np.testing.assert_allclose(
+        fit.estimate.velocity_m_s, prior.velocity_m_s, atol=1e-5, rtol=0
+    )
+    assert fit.doppler_weights.shape == (1,)
+    assert fit.last_contributing_epoch == b.samples.epochs[0]
+
+
+def test_huber_weak_prior_agrees_with_unweighted(contact_reference):
+    data, seed, _ = contact_reference
+    seed = replace(seed, drag_m2_kg=None)
+    problem = tc.ODProblem(
+        data,
+        initial_guess=seed,
+        force_model=FORCES,
+        profile=tc.ContactBiasFit(loss="huber"),
+    )
+    nominal = problem.solve()
+    prior = replace(seed, covariance=np.eye(6) * 1e18)
+    weak = replace(problem, weighted_prior=prior).solve()
+    assert weak.used_weighted_prior and not nominal.used_weighted_prior
+    np.testing.assert_allclose(
+        weak.estimate.position_m, nominal.estimate.position_m, atol=0.01, rtol=0
+    )
+    np.testing.assert_allclose(
+        weak.estimate.velocity_m_s, nominal.estimate.velocity_m_s, atol=1e-4, rtol=0
+    )

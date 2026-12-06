@@ -2,7 +2,7 @@
 use crate::{
     common::*,
     config::NativePropagation,
-    solve::{LmTolerances, Rows, lm_settings, rows},
+    solve::{LmTolerances, Rows, lm_settings, prior_parameters, rows},
 };
 use pyo3::{exceptions::PyValueError, prelude::*};
 use tychonic::{
@@ -40,7 +40,7 @@ fn station(s: [f64; 3]) -> GroundStation {
 }
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None,tolerances=None,*,loss="l2",f_scale=1.0))]
+#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None,tolerances=None,*,loss="l2",f_scale=1.0,prior=None))]
 pub fn contacts(
     py: Python<'_>,
     config: &NativePropagation,
@@ -54,7 +54,13 @@ pub fn contacts(
     tolerances: Option<LmTolerances>,
     loss: &str,
     f_scale: f64,
+    prior: Option<(Vec<f64>, Rows)>,
 ) -> PyResult<BiasFit> {
+    if prior.is_some() && (fov.is_some() || loss != "huber" || guess.len() != 6) {
+        return Err(PyValueError::new_err(
+            "orbit prior requires fixed-drag Huber contact fit",
+        ));
+    }
     py.detach(move || {
         let data = contact_rows(rates, angles)?;
         let epoch = config.inner.reference_epoch();
@@ -71,10 +77,20 @@ pub fn contacts(
         } else {
             let loss = parse_loss(loss)?;
             let settings = lm_settings(iterations, tolerances.unwrap_or_default());
-            soft_fit(config, guess, data, angle_sigmas, loss, f_scale, &settings)
+            soft_fit(
+                config,
+                guess,
+                data,
+                angle_sigmas,
+                loss,
+                f_scale,
+                &settings,
+                prior,
+            )
         }
     })
 }
+#[allow(clippy::too_many_arguments)]
 fn soft_fit(
     config: PropagationConfig,
     guess: Vec<f64>,
@@ -83,6 +99,7 @@ fn soft_fit(
     loss: Loss,
     f_scale: f64,
     settings: &tychonic::numeris::optim::LmSettings<f64>,
+    prior: Option<(Vec<f64>, Rows)>,
 ) -> PyResult<BiasFit> {
     if !f_scale.is_finite() || f_scale <= 0.0 {
         return Err(PyValueError::new_err("f_scale must be finite and positive"));
@@ -105,6 +122,8 @@ fn soft_fit(
         angle_sigmas,
     )
     .map_err(kernel_error)?;
+    let contacts = problem.contacts().to_vec();
+    let evidence = last(problem.inner().timestamps())?;
     let guess = DynVector::from_vec(guess);
     let (x, cov, bias, rss, iterations, cost, weights) = if loss == Loss::L2 {
         let fit = fit_varpro(&problem, &guess, None, settings).map_err(fit_error)?;
@@ -118,8 +137,13 @@ fn soft_fit(
             None,
         )
     } else {
-        let fit =
-            fit_robust_contacts(&problem, &guess, loss, f_scale, settings).map_err(fit_error)?;
+        let fit = if let Some((mean, p)) = prior {
+            let (mean, covariance) = prior_parameters(mean, p)?;
+            fit_huber_contacts_map(problem, &guess, mean, &covariance, f_scale, settings)
+        } else {
+            fit_robust_contacts(&problem, &guess, loss, f_scale, settings)
+        }
+        .map_err(fit_error)?;
         (
             fit.parameters,
             None,
@@ -130,9 +154,8 @@ fn soft_fit(
             Some(fit.doppler_weights),
         )
     };
-    let biases = problem
-        .contacts()
-        .iter()
+    let biases = contacts
+        .into_iter()
         .zip(bias)
         .map(|(id, b)| (id.to_string(), b))
         .collect();
@@ -142,7 +165,7 @@ fn soft_fit(
         biases,
         rss,
         iterations,
-        last(problem.inner().timestamps())?,
+        evidence,
         None,
         cost,
         weights,

@@ -208,6 +208,26 @@ fn line_search(
     ))
 }
 
+/// Fit a fixed-drag orbit with Huber Doppler, contact offsets and one Gaussian
+/// orbit prior. Prior rows have unit quadratic weight and no contact column.
+pub fn fit_huber_contacts_map(
+    mut problem: ContactBiasProblem,
+    guess: &DynVector<f64>,
+    mean: DynVector<f64>,
+    covariance: &numeris::DynMatrix<f64>,
+    scale: f64,
+    settings: &LmSettings<f64>,
+) -> std::result::Result<RobustContactFit, FitError> {
+    if guess.len() != 6 {
+        return Err(KernelError::InvalidInput("Huber orbit prior requires six parameters").into());
+    }
+    problem.inner = problem.inner.with_prior(mean, covariance)?;
+    let rows = problem.inner.rows();
+    problem.map.row_contact.resize(rows, None);
+    problem.map.row_weight.resize(rows, 0.0);
+    fit_robust_contacts(&problem, guess, Loss::Huber, scale, settings)
+}
+
 /// Fit robust Doppler with quadratic soft pointing. Test convergence on the
 /// true objective and the full IRLS model reduction (including contact offsets).
 pub fn fit_robust_contacts(

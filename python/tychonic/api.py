@@ -813,6 +813,8 @@ class ContactBiasFit(OptimizerProfile):
     """Fit one Doppler bias per contact, with quadratic soft pointing.
 
     Robust losses use f_scale in whitened Doppler units and return a point fit.
+    A fixed-drag Huber fit accepts a full Gaussian weighted_prior at the seed
+    epoch. Its Mahalanobis cost is quadratic while Doppler uses Huber loss.
     """
 
     loss: Literal["l2", "huber", "cauchy"] = "l2"
@@ -908,7 +910,14 @@ class ODProblem:
             if isinstance(self.profile, PassiveRFFit):
                 raise ValueError("PassiveRFFit requires an explicit weighted_prior")
             return
-        if not isinstance(self.profile, (CalibratedLM, PassiveRFFit)):
+        huber_orbit = (
+            isinstance(self.profile, ContactBiasFit)
+            and self.profile.loss == "huber"
+            and not self.profile.fit_drag
+        )
+        if not huber_orbit and not isinstance(
+            self.profile, (CalibratedLM, PassiveRFFit)
+        ):
             raise ValueError("this profile does not support a weighted orbit prior")
         if prior.covariance is None:
             raise ValueError("weighted_prior requires a covariance")

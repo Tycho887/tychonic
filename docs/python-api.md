@@ -239,6 +239,8 @@ outliers falls toward zero and the local solution can depend on the initial
 orbit. Both robust losses apply to the orbit and contact biases. The scale
 must be finite and positive. [Loss formulas](constrained_range_rate.md)
 
+With fixed drag, the Huber contact profile accepts a six-state Gaussian `weighted_prior` in GCRF at the initial epoch. Each trial step includes the Cholesky-whitened orbit residual and its Jacobian. The prior contributes one quadratic term to `objective_cost` and its squared norm to `whitened_rss`. Contact offsets and Doppler robust weights apply only to observations. The returned orbit is a point estimate.
+
 For burst radios, `ContactBiasFit(loss="huber", f_scale=2)` sets the transition at twice each Doppler reading's own standard deviation. Supply the variances in the Doppler diagonal of the per-epoch observation covariance. The robust fit starts each contact bias at its median offset from the seed orbit. Each iteration estimates the orbit and all biases using reweighted Doppler residuals and the original soft pointing weights. The line search evaluates the combined robust Doppler and quadratic pointing objective. The iteration count and absolute scaled step and gradient tolerances apply to these joint updates. The cost tolerance checks both the actual cost change and the predicted local reduction relative to `1 + objective_cost`. [FOREST tuning results](forest-profile.md)
 
 ### FOREST burst-radio Doppler recipes
