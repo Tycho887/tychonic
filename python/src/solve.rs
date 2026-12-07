@@ -300,7 +300,7 @@ pub fn fitted_tle(
     serialize_tle(&omm)
 }
 
-fn serialize_tle(omm: &OMM) -> PyResult<[String; 2]> {
+pub(crate) fn serialize_tle(omm: &OMM) -> PyResult<[String; 2]> {
     let tle = omm.to_tle();
     // Satkit clears fields it cannot convert. A TLE must retain the supplied identity.
     if tle.intl_desig.len() > 8 || OMM::from_tle(&tle).object_id != omm.object_id {

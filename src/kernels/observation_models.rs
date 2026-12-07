@@ -291,6 +291,15 @@ pub struct PreparedBatch<'g> {
 }
 
 impl<'g> PreparedBatch<'g> {
+    pub(crate) fn calibrated_data(&self) -> Result<&crate::measurements::JointBatch> {
+        match &*self.data {
+            BatchData::Joint(joint) => Ok(joint),
+            _ => Err(KernelError::InvalidInput(
+                "expected a calibrated measurement batch",
+            )),
+        }
+    }
+
     /// Borrow validated data and geometry without copying or factoring the observation covariance again.
     pub fn as_borrowed(&self) -> PreparedBatch<'_> {
         PreparedBatch {

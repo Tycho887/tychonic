@@ -243,3 +243,21 @@ def passive(
     differential_baselines: NDArray[np.float64],
     options: str,
 ) -> tuple[list[float], Rows, float, int, list[float], str]: ...
+def fit_mee_sgp4(
+    batches: list[tuple[str, NativeBatch]],
+    seed: str,
+    active_elements: list[str],
+    fixed_bias_hz: dict[str, float],
+    rcond: float,
+    max_iterations: int,
+) -> tuple[
+    str,
+    dict[str, float],
+    float,
+    int,
+    list[str],
+    list[float],
+    int,
+    list[list[float]] | None,
+]: ...
+def omm_to_tle(record: str) -> list[str]: ...

@@ -11,6 +11,10 @@ and any combination can be fused with full covariance. Fitting requires an
 initial orbit guess; initialization without one is future work. IQ processing,
 phase unwrapping, and cycle-slip detection belong upstream.
 
+`fit_mee_sgp4` refines a TLE or SGP4 OMM directly from Doppler and optional
+azimuth/elevation. The default fits mean motion, mean longitude, and one frequency
+bias per pass. [Mean-element fitting guide](docs/python-api.md#fit-sgp4-mean-elements-with-doppler-and-angles)
+
 Python **0.2.6rc1** introduced Huber and Cauchy losses in `ConstrainedFit` to reduce the influence of Doppler outliers. L2 remains the default. [Python solver profiles](docs/python-api.md#solver-profiles) · [Latest Python releases](https://pypi.org/project/tychonic/#history)
 
 Python 0.2.5 and Rust 0.10.2 introduced GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)

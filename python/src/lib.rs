@@ -5,6 +5,7 @@ mod common;
 mod config;
 mod gnss;
 mod measurement;
+mod mee;
 mod mpc;
 mod orbit;
 mod profiles;
@@ -32,6 +33,8 @@ fn register_types(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(mee::fit_mee_sgp4, module)?)?;
+    module.add_function(wrap_pyfunction!(mee::omm_to_tle, module)?)?;
     module.add_function(wrap_pyfunction!(tca::fit_tle_correction, module)?)?;
     module.add_function(wrap_pyfunction!(tca::shifted_elements, module)?)?;
     module.add_function(wrap_pyfunction!(mpc::particles, module)?)?;

@@ -6,7 +6,7 @@ Use `import tychonic as tc` for the names below. Methods are shown on an instanc
 | --- | --- |
 | [Prepare observations](#prepare-observations) | `GroundStation`, `ContactSamples`, `ObservationBatch`, `TrackingData`, Polars and TDM exports |
 | [Initialize or publish an orbit](#initialize-or-publish-an-orbit) | `ForceModel`, `GaussianPrior`, `TleAgeUncertainty`, `TleInitialization`, `StateEstimate`, `OrbitalMarginal`, `TleCorrection` |
-| [Fit observations](#fit-observations) | `fit_tle_correction`, `ODProblem`, `OptimizerProfile`, `CalibratedLM`, `ContactBiasFit`, `PassiveRFFit`, `ConstrainedFit`, `FitResult` |
+| [Fit observations](#fit-observations) | `fit_mee_sgp4`, `MeeFitOptions`, `fit_tle_correction`, `ODProblem`, `OptimizerProfile`, `CalibratedLM`, `ContactBiasFit`, `PassiveRFFit`, `ConstrainedFit`, `FitResult` |
 | [Update a spacecraft catalogue](#update-a-spacecraft-catalogue) | `EnsembleFilter`, `OrbitEKFCatalogue`, `TleEpochUKFCatalogue`, `OrbitProcessNoise`, `TleProcessNoise` |
 | [Read updates and resume processing](#read-updates-and-resume-processing) | `ReadingRef`, `FilterUpdate`, `FilterCheckpoint`, `SmoothedStep` |
 | [Plan an acquisition](#plan-an-acquisition) | `SatFinder`, `OrbitUncertainty`, `AcquisitionReceiver`, `SearchSetup`, `SearchAction`, `SearchPlan`, `SearchState` |
@@ -195,6 +195,59 @@ At reading time `t`, the offset is `offset + rate * (t - t0)`, with time measure
 The two-state UKF uses a constant offset and receiver bias, with a 2×2 covariance in that order. It accepts two-state seeds. Both kinds of corrections export by shifting the reference TLE's element epoch and retaining its mean elements. The default export evaluates the offset at `correction.epoch`. Supply `at=` to evaluate it for a different handoff time. The offset rate, receiver bias and covariance stay on the correction object.
 
 ## Fit observations
+
+### Fit SGP4 mean elements with Doppler and angles
+
+`fit_mee_sgp4` takes a two-line TLE tuple or an SGP4 OMM mapping and returns a
+corrected OMM at the seed epoch. For a Doppler-only update, the ICSSA default
+estimates mean motion `n`, mean longitude `L`, and one additive frequency bias
+in Hz per contact. Supply one contact UUID per pass.
+
+```python
+import satkit
+
+tracking = tc.TrackingData(spacecraft_id)
+for samples, shift_hz, sigma_hz in doppler_passes:
+    tracking.add_doppler(samples, shift_hz, sigma_hz=sigma_hz)
+
+fit = tc.fit_mee_sgp4(tracking, seed=tle)
+predicted_position_m, predicted_velocity_m_s = satkit.sgp4(fit.corrected_omm, times)
+tle_lines = fit.to_tle()
+```
+
+For angles on a separate schedule, append the angle batch to the same tracking
+data. For simultaneous Doppler and pointing with correlated errors, supply all
+three channels in a single batch with covariance axes in Hz, rad, rad.
+
+```python
+tracking.add_joint(tc.ObservationBatch(
+    samples=pointing_samples, azimuth_rad=az, elevation_rad=el,
+    covariance=pointing_covariance,
+))
+fit = tc.fit_mee_sgp4(
+    tracking, seed=tle,
+    options=tc.MeeFitOptions(active_elements=("n", "L", "h", "k"),
+                             fixed_bias_hz={calibrated_contact_id: 0.0}),
+)
+```
+
+The selectable coordinates are `n` in rev/day, `f, g = e (cos, sin)(Ω + ω)`,
+`h, k = tan(i/2) (cos, sin)(Ω)`, mean longitude `L = Ω + ω + M` in radians,
+and signed `bstar` in inverse Earth radii. Unselected coordinates retain their
+seed values. This chart covers inclinations from 0° up to but excluding 180°.
+
+Rust computes centered differences of the SGP4 state and chains the local
+Doppler and angle derivatives through them. It solves the whitened,
+column-normalized Jacobian by truncated SVD. `rcond` defaults to `1e-8` and
+`max_iterations` to `50`. Inspect `fit.rank_deficient`, `fit.singular_values`,
+and `fit.whitened_rss` when interpreting a sparse arc. At full rank,
+`fit.covariance` gives the absolute joint covariance in `fit.parameter_names`
+order, conditional on the fixed elements and biases. At reduced rank the result
+contains the point estimate and `covariance=None`. Nonconvergence raises
+`FitError`. Use the full-precision OMM for propagation and the TLE export for
+consumers that require the two-line format. The corrected OMM preserves the seed
+identity and epoch. Embedded source TLE lines, derived catalogue orbit sizes and
+period, and source Cartesian covariance are omitted.
 
 ### ODProblem
 

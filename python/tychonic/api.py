@@ -787,6 +787,81 @@ def fit_tle_correction(
 
 
 @dataclass(frozen=True, kw_only=True)
+class MeeFitOptions:
+    """Active mean elements in fit order. Unlisted Doppler biases are estimated."""
+
+    active_elements: tuple[str, ...] = ("n", "L")
+    fixed_bias_hz: Mapping[UUID, float] = field(default_factory=dict)
+    rcond: float = 1e-8
+    max_iterations: int = 50
+
+
+@dataclass(frozen=True, kw_only=True)
+class MeeFitResult:
+    """Full-precision SGP4 OMM and joint orbit/bias diagnostics at its epoch.
+
+    Covariance follows parameter_names, with n in rev/day, L in radians,
+    bstar in inverse Earth radii and contact biases in Hz. Whitened singular
+    values are computed after column normalization.
+    """
+
+    corrected_omm: OMM
+    contact_bias_hz: Mapping[UUID, float]
+    whitened_rss: float
+    iterations: int
+    parameter_names: tuple[str, ...]
+    singular_values: FloatArray
+    rank: int
+    covariance: FloatArray | None
+
+    @property
+    def rank_deficient(self) -> bool:
+        return self.rank < len(self.parameter_names)
+
+    def to_tle(self) -> TLE:
+        """Export the fitted mean elements at the precision of a two-line set."""
+        line1, line2 = _native.omm_to_tle(json.dumps(dict(self.corrected_omm)))
+        return line1, line2
+
+
+def fit_mee_sgp4(
+    data: TrackingData, *, seed: TLE | OMM, options: MeeFitOptions | None = None
+) -> MeeFitResult:
+    """Refine a TLE or SGP4 OMM with Doppler and optional calibrated angles.
+
+    The default fits mean motion and mean longitude and one additive frequency
+    bias per contact. Select from n, f, g, h, k, L, bstar. A converged deficient
+    fit returns the identifiable correction with its effective rank and no covariance.
+    """
+    options = options or MeeFitOptions()
+    source = json.dumps(dict(seed)) if isinstance(seed, Mapping) else "\n".join(seed)
+    batches = [(str(b.samples.contact_id), _batch(b)) for b in data.batches]
+    try:
+        record, biases, rss, it, names, singular, rank, covariance = (
+            _native.fit_mee_sgp4(
+                batches,
+                source,
+                list(options.active_elements),
+                {str(k): v for k, v in options.fixed_bias_hz.items()},
+                options.rcond,
+                options.max_iterations,
+            )
+        )
+    except (_native.SolverError, _native.NumericalError) as error:
+        raise FitError(str(error)) from error
+    return MeeFitResult(
+        corrected_omm=json.loads(record),
+        contact_bias_hz={UUID(k): v for k, v in biases.items()},
+        whitened_rss=rss,
+        iterations=it,
+        parameter_names=tuple(names),
+        singular_values=np.asarray(singular),
+        rank=rank,
+        covariance=None if covariance is None else np.asarray(covariance),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class OptimizerProfile:
     """Base for reusable solver profiles. None selects the solver's iteration limit."""
 
@@ -1341,6 +1416,9 @@ __all__ = [
     "GnssResiduals",
     "TleCorrection",
     "fit_tle_correction",
+    "MeeFitOptions",
+    "MeeFitResult",
+    "fit_mee_sgp4",
     "OptimizerProfile",
     "CalibratedLM",
     "ContactBiasFit",

@@ -5,6 +5,10 @@
 - Python `ODProblem.solve()` raises `FitError` for native numerical failures, including a failed contact-fit line search. The original exception is available through `__cause__`.
 - Document the opt-in Huber and experimental Cauchy Doppler recipes used for FOREST burst radios, including per-reading signal-quality weights and held-out accuracy. [Python recipes](docs/python-api.md#forest-burst-radio-doppler-recipes)
 
+## Python 0.2.9
+
+- Add `fit_mee_sgp4` for fitting TLE or OMM mean elements to Doppler and optional azimuth/elevation. The Rust solver uses finite differences and returns the fitted contact biases, effective rank, and covariance at full rank. [Mean-element fitting guide](docs/python-api.md#fit-sgp4-mean-elements-with-doppler-and-angles)
+
 ## Python 0.2.6rc1
 
 - Add Huber and Cauchy losses to `ConstrainedFit` for jointly fitting the orbit and per-contact Doppler biases under hard pointing constraints. L2 remains the default. Set `f_scale` in measurement standard deviations. [Solver profiles](docs/python-api.md#solver-profiles)

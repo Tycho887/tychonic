@@ -682,6 +682,24 @@ impl Noise {
 }
 
 impl JointBatch {
+    pub(crate) fn observables(&self) -> &[Observable<Vec<V3>>] {
+        &self.model.0
+    }
+
+    pub(crate) fn prediction(
+        &self,
+        state: &V6,
+        geometry: &StationGeometry,
+        time: Instant,
+        row: usize,
+    ) -> Result<(Vector<f64, 5>, Matrix<f64, 5, 6>)> {
+        self.model.predict(state, geometry, time, row)
+    }
+
+    pub(crate) fn observed_and_lower(&self, row: usize) -> (&[f64], &DynMatrix<f64>) {
+        (&self.values[row], self.noise.row(row).factor.l())
+    }
+
     pub(crate) fn dimension(&self) -> usize {
         self.model.dimension()
     }

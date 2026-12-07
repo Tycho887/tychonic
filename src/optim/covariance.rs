@@ -170,7 +170,9 @@ fn validate(j: &DynMatrix<f64>) -> Result<(), CovarianceError> {
     Ok(())
 }
 
-fn normalize_columns(j: &DynMatrix<f64>) -> Result<(DynMatrix<f64>, Vec<f64>), CovarianceError> {
+pub(super) fn normalize_columns(
+    j: &DynMatrix<f64>,
+) -> Result<(DynMatrix<f64>, Vec<f64>), CovarianceError> {
     // Zero padding permits QR to diagnose wide, underdetermined Jacobians.
     let mut normalized = DynMatrix::zeros(j.nrows().max(j.ncols()), j.ncols());
     let mut inverse_norms = Vec::with_capacity(j.ncols());
@@ -199,7 +201,7 @@ fn normalize_columns(j: &DynMatrix<f64>) -> Result<(DynMatrix<f64>, Vec<f64>), C
     Ok((normalized, inverse_norms))
 }
 
-fn physical_covariance(
+pub(super) fn physical_covariance(
     svd: &DynSvd<f64>,
     permutation: &[usize],
     inverse_norms: &[f64],
