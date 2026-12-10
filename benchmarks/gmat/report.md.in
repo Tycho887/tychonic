@@ -1,0 +1,67 @@
+# GMAT orbit-fit validation
+
+$overview
+
+Each trajectory has one noiseless trial and $trials paired Gaussian-noise realizations. Distances are 3D norms. Paired statistics use only trials where both solvers returned an orbit. Paired values in an error cell give **median / worst**. A dash means there was no score for that quantity.
+
+## Accuracy against GMAT on noisy data
+
+$accuracy
+
+The next-hour RMSE uses 60 one-minute GMAT knots after the last measurement. Fit time covers the call to the optimizer. Worker time limits include startup and scoring, and count against availability.
+
+$early
+
+## Delivery against the metre-scale target
+
+$target
+
+The denominator includes every noisy attempt. The signed components are mean estimate minus GMAT at +24 h in the radial, along-track and cross-track directions, over returned fits. Three noise realizations on one trajectory per regime cannot establish operational bias.
+
+## Agreement between the public profiles
+
+$public
+
+Both profiles receive identical Doppler and pointing. Calibrated LM weights all three channels. ConstrainedFit estimates a Doppler bias per contact and enforces three hard pointing cones per contact. A gap can include both effects. At a representative GEO slant range of 40,000 km, the injected 0.01° angular standard deviation corresponds to about 7 km transverse to the line of sight per sample. A 0.05° cone half-width permits about 35 km. A small Doppler residual and feasible cones alone provide little evidence of metre-scale transverse accuracy in this geometry.
+
+## Agreement on the same Doppler objective
+
+$parity
+
+Both solvers minimize whitened Doppler RSS after removing one constant per contact. The 24 LEO contacts share one initial state and one physical drag coefficient throughout the coast. An estimator with independently initialized or manoeuvre-separated arcs requires a separate validation. $profile_settings
+
+## Noiseless observation results
+
+$noiseless
+
+## Propagating the exact GMAT initial state
+
+$baseline
+
+The orbit and observable errors above come from propagation and geometry alone. Rank and the smallest singular value use the bias-projected Doppler Jacobian at the common seed, scaled by 100 m in position, 0.1 m/s in velocity and 0.01 m²/kg in estimated drag. A small singular value indicates that a correction in that orbit direction produces little measurable Doppler. The last column gives Doppler sensitivity per 0.01 m²/kg in measurement sigmas for each sampled drag axis. For LEO the engines use different atmosphere models and geomagnetic inputs (GMAT MSISE90 with Kp 4, Tychonic NRLMSISE-00 with Ap 4). The propagation control includes both effects. A fitted LEO coefficient can absorb this mismatch, so agreement with the observed orbit alone does not validate the recovered spacecraft property.
+
+## Replaying the controls
+
+$controls
+
+The two shift columns compare the tighter solve with its ordinary noiseless solve. The constrained tolerance changes from 10⁻⁵ to 10⁻⁷. The LM gradient, step and cost tolerances each tighten by a factor of ten.
+
+$audit
+
+These diagnostics include all ordinary returned fits. Projected RSS is recomputed from a separate propagation at each returned state. Cone excess is the positive angle beyond the 0.05° half-width.
+
+$objectives
+
+The objective gap uses the independently replayed projected RSS of each noisy pair.
+
+## Availability on noisy data
+
+$failures
+
+The memory figures include startup, propagation, optimization and scoring in each worker that reported a peak. Workers run serially under a 1 GiB address-space guard. $memory_history
+
+## Tracking coverage
+
+$coverage
+
+Each regime represents one orbit, one station network and one seed displacement. The trial archive includes signed RTN errors and velocity norms at delivery, +1 h and +24 h, plus individual contact biases and solver failures. FOREST supplies the separate real-data comparison. [Benchmark and reproduction instructions](../benchmarks/gmat/README.md) · [Trial archive](../benchmarks/gmat/$archive) · [FOREST results](forest-profile.md)

@@ -81,8 +81,8 @@ classified as impossible.
 The local LM driver retains Numeris 0.6.0's scaled normal equations, damping
 updates, and accepted-step convergence criteria. It evaluates residuals and
 Jacobians together into owned current/trial buffers, validates their shape and
-finiteness, and returns errors directly. Negative-drag trial points are rejected
-before evaluation. Iteration-limit RF recovery recomputes the best parameters'
+finiteness, and returns errors directly. When a trial crosses the drag bound, the driver fixes drag at the bound
+and solves the coupled damped system for the remaining coordinates before evaluation. Iteration-limit RF recovery recomputes the best parameters'
 evaluation and requires the existing independent QR convergence check.
 
 `Evaluation` is caller-owned scratch. After an evaluation error its contents are

@@ -40,7 +40,7 @@ fn station(s: [f64; 3]) -> GroundStation {
 }
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None,tolerances=None,*,loss="l2",f_scale=1.0))]
+#[pyo3(signature=(config,guess,rates,angles,angle_sigmas,iterations=None,fov=None,near=None,tolerances=None,*,loss="l2",f_scale=1.0,solver_tolerance=None))]
 pub fn contacts(
     py: Python<'_>,
     config: &NativePropagation,
@@ -54,6 +54,7 @@ pub fn contacts(
     tolerances: Option<LmTolerances>,
     loss: &str,
     f_scale: f64,
+    solver_tolerance: Option<f64>,
 ) -> PyResult<BiasFit> {
     py.detach(move || {
         let data = contact_rows(rates, angles)?;
@@ -66,7 +67,10 @@ pub fn contacts(
             .fold((epoch, epoch), |(a, b), t| (a.min(t), b.max(t)));
         let config = config.for_span(first, end)?;
         if let Some(fov) = fov {
-            let opts = constrained_options(loss, f_scale, iterations)?;
+            let mut opts = constrained_options(loss, f_scale, iterations)?;
+            if let Some(tolerance) = solver_tolerance {
+                opts.tolerance = tolerance;
+            }
             constrained_fit(config, &guess, &data, fov, near, &opts)
         } else {
             let loss = parse_loss(loss)?;
@@ -214,12 +218,9 @@ fn constrained_fit(
     near: Option<usize>,
     opts: &FitOptions,
 ) -> PyResult<BiasFit> {
-    if guess.len() != 7 {
-        return Err(PyValueError::new_err("constrained fit requires drag"));
-    }
-    let model = ConstrainedRangeRateProblem::new(
+    let model = ConstrainedRangeRateProblem::from_parameters(
         config,
-        V7::from_slice(guess),
+        guess,
         &data.rates,
         &data.sigmas,
         &data.pointings,
@@ -234,7 +235,7 @@ fn constrained_fit(
         other => SolverError::new_err(other.to_string()),
     })?;
     Ok((
-        fit.parameters.as_slice().to_vec(),
+        fit.parameters.as_slice()[..model.orbit_columns()].to_vec(),
         None,
         fit.biases
             .into_iter()

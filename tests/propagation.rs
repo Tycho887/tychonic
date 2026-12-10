@@ -248,6 +248,87 @@ fn dense_arcs_preserve_unordered_and_duplicate_epochs() {
 }
 
 #[test]
+fn daily_dense_segments_preserve_global_stm_and_step_budget() {
+    let t = epoch();
+    let x = v6_from(&v3(26560e3, 0., 0.), &v3(0., 2250., 3140.));
+    let settings = od_prop_settings();
+    let day = Duration::from_seconds(86400.);
+    let times = [t + day + day, t - day - day, t + day, t, t - day - day];
+    let sample = compute_state_transitions(&x, &t, &times, &settings, 0.).unwrap();
+    for (i, end) in times.iter().enumerate() {
+        let (state, phi) = propagate_with_stm(&x, &t, end, &settings, 0.).unwrap();
+        assert!((r_of(&sample.states()[i]) - r_of(&state)).norm() < 0.01);
+        assert!((sample.stm()[i] - phi).norm_inf() < 1e-3);
+    }
+    assert_eq!(sample.states()[1], sample.states()[4]);
+
+    // A budget sufficient for exactly the first segment cannot be reused on day two.
+    let mut initial = satkit::orbitprop::CovState::zeros();
+    initial.set_block(0, 0, &x);
+    initial.set_block(0, 1, &M6::eye());
+    let first = satkit::orbitprop::propagate(
+        &initial,
+        &t,
+        &(t + day),
+        &settings,
+        Some(&SatPropertiesSimple::new(0., 0.)),
+    )
+    .unwrap();
+    let mut limited = settings;
+    limited.max_steps = (first.accepted_steps + first.rejected_steps) as usize;
+    let error = compute_state_transitions(&x, &t, &[t + day + day], &limited, 0.).unwrap_err();
+    assert!(matches!(
+        error,
+        KernelError::Propagation(satkit::orbitprop::Error::OdeError(
+            numeris::ode::OdeError::MaxStepsExceeded
+        ))
+    ));
+}
+
+#[test]
+fn lower_order_integrators_complete_a_drag_bearing_leo_day() {
+    let t = epoch();
+    let end = t + Duration::from_seconds(86400.);
+    let x = v6_from(&v3(6928e3, 0., 0.), &v3(0., 4700., 5940.));
+    for integrator in [Integrator::RKTS54, Integrator::RKV65] {
+        let settings = satkit::orbitprop::PropSettings {
+            integrator,
+            use_spaceweather: false,
+            ..od_prop_settings()
+        };
+        let sample = compute_state_transitions(&x, &t, &[end], &settings, 0.022).unwrap();
+        let (state, phi) = propagate_with_stm(&x, &t, &end, &settings, 0.022).unwrap();
+        assert!((r_of(&sample.states()[0]) - r_of(&state)).norm() < 0.01);
+        assert!((sample.stm()[0] - phi).norm_inf() < 0.01);
+    }
+}
+
+#[test]
+fn runaway_dense_trial_returns_a_step_error_with_the_default_work_budget() {
+    // Deliberately unresolvable accuracy forces tiny steps on a physical
+    // drag-bearing LEO trajectory. Exercise both parameterizations at the
+    // traced allocation site without depending on a particular ripopt iterate.
+    let t = epoch();
+    let x = leo();
+    let times = [t + Duration::from_seconds(86400.)];
+    let mut settings = od_prop_settings();
+    settings.use_spaceweather = false;
+    settings.abs_error = 1e-28;
+    settings.rel_error = 1e-28;
+    for result in [
+        compute_state_transitions(&x, &t, &times, &settings, 0.022),
+        compute_sensitivities(&x, &t, &times, &settings, 0.022, 1e-4),
+    ] {
+        assert!(matches!(
+            result,
+            Err(KernelError::Propagation(
+                satkit::orbitprop::Error::OdeError(numeris::ode::OdeError::MaxStepsExceeded)
+            ))
+        ));
+    }
+}
+
+#[test]
 fn drag_derivatives_match_independent_endpoint_differences_and_smaller_steps() {
     let x = leo();
     let t = epoch();

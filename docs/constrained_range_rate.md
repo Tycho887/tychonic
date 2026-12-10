@@ -24,7 +24,11 @@ let fit = fit_constrained_range_rate(&problem, &FitOptions::default())?;
 
 Supply the GCRF position in metres, velocity in m/s and constant drag
 susceptibility Cd A/m in m²/kg as a `V7` seed. The seventh parameter has a
-zero lower bound. The verified force model includes atmospheric drag. For
+zero lower bound. For a six-state solve use `ConstrainedRangeRateProblem::from_parameters`
+with a six-element slice and `ParameterMode::StateOnly { fixed_drag }`. A positive
+fixed coefficient supplies the same atmospheric force for cone selection, fitting
+and transport. High-perigee coasts can omit atmospheric acceleration. The Rust
+result retains the physical coefficient in slot seven in both modes. For
 repeated evaluations over longer arcs, Satkit's `PropSettings::precompute_terms`
 can prepare the force terms over the entire propagation interval before
 constructing the config.

@@ -74,6 +74,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import _catalogue, _exports, _native, _profiles, _search
+from ._doppler_calibration import DopplerCalibration, fit_doppler_calibration
 from .gnss import GnssFixBatch, GnssReadingRef, GnssResiduals
 from .verification import EstimateArc, EstimateDifferential
 
@@ -447,7 +448,11 @@ def _batch(batch):
 
 @dataclass(frozen=True, kw_only=True)
 class ForceModel:
-    """Satkit STM-compatible propagation settings. Subclasses can supply presets."""
+    """STM-compatible forces for estimation and forecast.
+
+    Named high-orbit regimes use arc_min_altitude_m, a caller-supplied lower
+    bound over the complete arc. Atmospheric arcs require spacecraft Cd A/m.
+    """
 
     gravity_model: str = "EGM2008"
     gravity_degree: int = 4
@@ -460,7 +465,40 @@ class ForceModel:
     abs_tolerance: float = 1e-10
     rel_tolerance: float = 1e-13
 
+    regime: Literal["leo", "meo", "geo", "cislunar"] | None = None
+    # Conservative lower bound on radius minus WGS84 equatorial radius, in m,
+    # throughout estimation and prediction, including unobserved perigee passages.
+    arc_min_altitude_m: float | None = None
+
+    def __post_init__(self):
+        if self.regime not in (None, "leo", "meo", "geo", "cislunar"):
+            raise ValueError("unknown orbit regime")
+        altitude = self.arc_min_altitude_m
+        if altitude is not None and (not np.isfinite(altitude) or self.regime is None):
+            raise ValueError("arc_min_altitude_m requires a regime and a finite bound")
+        if self.regime in ("meo", "geo", "cislunar") and altitude is None:
+            raise ValueError("supply arc_min_altitude_m across the fit and forecast")
+        self._check_regime_drag(self.fixed_drag_m2_kg)
+
+    @property
+    def _omits_drag(self):
+        return (
+            self.regime in ("meo", "geo", "cislunar")
+            and self.arc_min_altitude_m >= 1_000_000
+        )
+
+    def _check_regime_drag(self, coefficient):
+        if self.regime is None:
+            return
+        if self._omits_drag:
+            if coefficient != 0:
+                raise ValueError("this high-altitude arc omits atmospheric drag")
+        elif not np.isfinite(coefficient) or coefficient <= 1e-6:
+            raise ValueError("atmospheric arcs require active Cd A/m above 1e-6 m²/kg")
+
     def _config(self, epoch, drag=False):
+        if drag and self._omits_drag:
+            raise ValueError("this high-altitude arc has no drag parameter to estimate")
         settings = dict(
             gravity_model=self.gravity_model,
             gravity_degree=self.gravity_degree,
@@ -519,7 +557,7 @@ class TleInitialization:
 
 
 class FitError(RuntimeError):
-    """The native solver could not produce the requested fit."""
+    """The solver could not produce the requested fit."""
 
 
 class CovarianceError(FitError):
@@ -647,6 +685,8 @@ class StateEstimate:
             states = _native.arc(*self._export_args(times, force_model))
             return EstimateArc(times, states)
         drag = self.drag_m2_kg is not None
+        if drag:
+            force_model._check_regime_drag(self.drag_m2_kg)
         x = self._parameters(drag)
         config = force_model._config(self.epoch, drag)
         p = np.asarray(self.covariance)[: len(x), : len(x)]
@@ -914,7 +954,9 @@ class PassiveRFFit(OptimizerProfile):
 
 @dataclass(frozen=True, kw_only=True)
 class ConstrainedFit(OptimizerProfile):
-    """Fit orbit, drag and contact biases within hard circular pointing bounds.
+    """Fit orbit and contact biases within hard circular pointing bounds.
+
+    fit_drag=None estimates drag except on a regime model that omits it.
 
     f_scale sets the Huber or Cauchy scale in measurement standard deviations.
     """
@@ -923,6 +965,7 @@ class ConstrainedFit(OptimizerProfile):
     pointings_per_contact: int | Literal["all"] = 3
     loss: Literal["l2", "huber", "cauchy"] = "l2"
     f_scale: float = 1.0
+    fit_drag: bool | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1407,6 +1450,8 @@ __all__ = [
     "FitError",
     "CovarianceError",
     "RankDeficientError",
+    "DopplerCalibration",
+    "fit_doppler_calibration",
     "OrbitalMarginal",
     "StateEstimate",
     "EstimateArc",

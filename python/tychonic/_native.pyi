@@ -158,6 +158,13 @@ def fit_tle_correction(
 ) -> tuple[list[float], Rows]: ...
 def gps_epoch(week: int, seconds: float) -> str: ...
 def elapsed(previous: str, next: str) -> float: ...
+def shift_epochs(epochs: Sequence[str], correction_s: float) -> list[str]: ...
+def tle_arc(source: str, epochs: Sequence[str]) -> list[list[float]]: ...
+def doppler_factors(
+    epochs: Sequence[str],
+    station: tuple[float, float, float],
+    states: Sequence[Sequence[float]],
+) -> list[float]: ...
 def tle_seed(source: str, at: str) -> tuple[list[float], float]: ...
 def particles(source: str, offsets: NDArray[np.float64]) -> list[str]: ...
 def calibrated(
@@ -222,6 +229,7 @@ def contacts(
     *,
     loss: str = "l2",
     f_scale: float = 1.0,
+    solver_tolerance: float | None = None,
 ) -> tuple[
     list[float],
     Rows | None,
@@ -231,6 +239,7 @@ def contacts(
     str,
     float | None,
     float | None,
+    list[float] | None,
 ]: ...
 def passive(
     config: NativePropagation,

@@ -19,6 +19,10 @@ Python **0.2.6rc1** introduced Huber and Cauchy losses in `ConstrainedFit` to re
 
 Python 0.2.5 and Rust 0.10.2 introduced GNSS navigation fixes, OEM round trips, and sampled orbit comparisons. [GNSS verification](docs/python-api.md#gnss-reference-orbits-and-residuals-025)
 
+A four-regime benchmark compares the constrained and LM orbit fits against independent
+GMAT reference trajectories, including held-out forecasts and convergence counts.
+[GMAT validation results](docs/gmat-validation.md) · [Reproduce the benchmark](benchmarks/gmat/README.md)
+
 The FOREST campaign compared burst-radio orbit fits with independent, smoothed BESTXYZ ephemerides. [Validation results and scoring protocol](docs/forest-profile.md)
 
 The 0.10.1 kernels include the [Python bindings](docs/python.md),

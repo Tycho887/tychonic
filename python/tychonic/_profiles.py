@@ -23,6 +23,19 @@ class _Fit:
     details: dict
 
 
+def _tolerances(problem):
+    p = problem.profile
+    cost = p.cost_tolerance
+    if (
+        cost is None
+        and problem.force_model.regime is not None
+        and isinstance(problem.data, api.TrackingData)
+        and getattr(p, "loss", "l2") == "l2"
+    ):
+        cost = 1e-8
+    return (p.gradient_tolerance, p.step_tolerance, cost)
+
+
 def _calibrated(problem, config, guess):
     p = problem.profile
     prior = problem.weighted_prior
@@ -34,12 +47,7 @@ def _calibrated(problem, config, guess):
         config,
         guess,
         p.covariance,
-        (
-            p.max_iterations,
-            p.gradient_tolerance,
-            p.step_tolerance,
-            p.cost_tolerance,
-        ),
+        (p.max_iterations, *_tolerances(problem)),
         args,
         problem.data._native_batch if gnss else None,
     )
@@ -124,7 +132,7 @@ def _contacts(problem, config, guess):
         )
     else:
         options = dict(
-            tolerances=(p.gradient_tolerance, p.step_tolerance, p.cost_tolerance),
+            tolerances=_tolerances(problem),
             loss=p.loss,
             f_scale=p.f_scale,
         )
@@ -262,16 +270,27 @@ def _rf(problem, config, guess):
     )
 
 
-def solve(problem, output_epoch):
+def _initial_orbit(problem):
     p = problem.profile
     seed = problem.initial_guess
-    fit_drag = isinstance(p, api.ConstrainedFit) or p.fit_drag
-    config = problem.force_model._config(seed.epoch, fit_drag)
+    fit_drag = p.fit_drag
+    if isinstance(p, api.ConstrainedFit) and fit_drag is None:
+        fit_drag = not problem.force_model._omits_drag
     if fit_drag and seed.drag_m2_kg is None:
         seed = replace(
             seed, drag_m2_kg=problem.force_model.fixed_drag_m2_kg, covariance=None
         )
     guess = seed._parameters(fit_drag)
+    if fit_drag:
+        problem.force_model._check_regime_drag(guess[6])
+    return guess, fit_drag
+
+
+def solve(problem, output_epoch):
+    p = problem.profile
+    seed = problem.initial_guess
+    guess, fit_drag = _initial_orbit(problem)
+    config = problem.force_model._config(seed.epoch, fit_drag)
     handlers = {
         api.CalibratedLM: _calibrated,
         api.ContactBiasFit: _contacts,
@@ -279,6 +298,8 @@ def solve(problem, output_epoch):
         api.PassiveRFFit: _rf,
     }
     fit = handlers[type(p)](problem, config, guess)
+    if fit_drag and problem.force_model.regime is not None and fit.x[6] <= 1e-6:
+        raise api.FitError("fitted drag is inactive in the atmosphere model")
     epoch = seed.epoch if output_epoch is None else output_epoch
     n = len(guess)
     _transport(fit, config, seed.epoch, epoch)

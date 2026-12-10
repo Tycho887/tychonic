@@ -119,7 +119,39 @@ impl ConstrainedRangeRateProblem {
         fov_full_angle_rad: f64,
         selection: PointingSelection,
     ) -> Result<Self> {
-        validate_setup(&config, &seed, fov_full_angle_rad, selection)?;
+        Self::from_parameters(
+            config,
+            seed.as_slice(),
+            rates,
+            sigma_rr,
+            pointing,
+            fov_full_angle_rad,
+            selection,
+        )
+    }
+
+    /// Construct from the six or seven active parameters specified by the force model.
+    /// With fixed drag the seventh physical slot always contains the configured coefficient.
+    pub fn from_parameters(
+        config: PropagationConfig,
+        parameters: &[f64],
+        rates: &[ContactRangeRate],
+        sigma_rr: &[f64],
+        pointing: &[ContactPointing],
+        fov_full_angle_rad: f64,
+        selection: PointingSelection,
+    ) -> Result<Self> {
+        if parameters.len() != config.mode().columns() {
+            return Err(KernelError::InvalidInput(
+                "constrained orbit parameter dimensions",
+            ));
+        }
+        let mut seed = V7::zeros();
+        seed.as_mut_slice()[..parameters.len()].copy_from_slice(parameters);
+        if let ParameterMode::StateOnly { fixed_drag } = config.mode() {
+            seed[6] = fixed_drag;
+        }
+        validate_setup(&seed, fov_full_angle_rad, selection)?;
         let (contacts, bias_map, weights) = prepare_contacts(rates, sigma_rr, pointing)?;
         let times: Vec<_> = rates
             .iter()
@@ -165,6 +197,10 @@ impl ConstrainedRangeRateProblem {
             half_angle: fov_full_angle_rad / 2.,
             chord: 2. * (fov_full_angle_rad / 4.).sin(),
         })
+    }
+
+    pub fn orbit_columns(&self) -> usize {
+        self.config.mode().columns()
     }
 
     pub fn seed(&self) -> &V7 {
@@ -223,9 +259,10 @@ impl ConstrainedRangeRateProblem {
     }
 
     fn projected_orbit(&self, parameters: &V7) -> Result<ProjectedOrbit> {
-        let sens = self
-            .config
-            .sample(&DynVector::from_slice(parameters.as_slice()), &self.epochs)?;
+        let sens = self.config.sample(
+            &DynVector::from_slice(&parameters.as_slice()[..self.orbit_columns()]),
+            &self.epochs,
+        )?;
         let mut rates = self.rate_evaluation(&sens)?;
         let mean_biases = self.bias_map.solve(&rates.residual)?;
         self.bias_map.project(&mut rates)?;
@@ -343,16 +380,8 @@ fn sample_at(sens: &Sensitivities, i: usize) -> Result<SensitivityRow<'_>> {
         .ok_or(KernelError::InvalidInput("missing orbit sample"))
 }
 
-fn validate_setup(
-    config: &PropagationConfig,
-    seed: &V7,
-    fov: f64,
-    selection: PointingSelection,
-) -> Result<()> {
-    if config.mode().columns() != 7
-        || !seed.as_slice().iter().all(|x| x.is_finite())
-        || seed[6] < 0.
-    {
+fn validate_setup(seed: &V7, fov: f64, selection: PointingSelection) -> Result<()> {
+    if !seed.as_slice().iter().all(|x| x.is_finite()) || seed[6] < 0. {
         return Err(KernelError::InvalidInput(
             "expected finite state-and-drag seed with nonnegative drag",
         ));

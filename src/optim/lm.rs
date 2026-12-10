@@ -49,18 +49,35 @@ pub(super) fn run_lm_with_drag(
     for iteration in 0..settings.max_iter {
         scale_jacobian(&current.evaluation, scales, &mut scaled);
         let gradient = gradient(&scaled, &current.evaluation.residual)?;
-        if gradient.norm() < settings.grad_tol {
+        let bound = coordinates
+            .drag_index
+            .map(|k| (k, -current.parameters[k] / scales[k]));
+        if projected_gradient_norm(&gradient, bound) < settings.grad_tol {
             return Ok(current.finish(iteration));
         }
-        let step = damped_step(&scaled, &gradient, mu)?;
+        let (step, active) = damped_step(&scaled, &gradient, mu, bound)?;
         coordinates.trial(&current.correction, &step, &mut trial)?;
-        if !coordinates.admissible(&trial.parameters) {
-            mu = increase_damping(mu, settings);
-            continue;
+        if let Some(k) = coordinates.drag_index
+            && (active.is_some() || trial.parameters[k] < 0.)
+        {
+            trial.parameters[k] = 0.;
+            trial.correction[k] = -guess[k] / scales[k];
         }
         evaluate(&trial.parameters, &mut trial.evaluation)?;
         trial.cost = evaluation_cost(&trial.evaluation, rows, columns)?;
-        let predicted = predicted_reduction(&step, &gradient, mu)?;
+        let predicted = if active.is_some() {
+            // Twice the linearized cost reduction for the actual feasible step.
+            let response_sq: f64 = (0..scaled.nrows())
+                .map(|i| {
+                    let response: f64 = (0..scaled.ncols()).map(|k| scaled[(i, k)] * step[k]).sum();
+                    response * response
+                })
+                .sum();
+            -2. * gradient.dot(&step) - response_sq
+        } else {
+            predicted_reduction(&step, &gradient, mu)?
+        };
+        require_finite(&[predicted])?;
         if !improves(current.cost, trial.cost, predicted) {
             if stalled_within_tolerance(
                 &scaled,
@@ -236,20 +253,59 @@ pub(super) fn gradient(j: &DynMatrix<f64>, residual: &DynVector<f64>) -> Result<
     Ok(result)
 }
 
-fn damped_step(j: &DynMatrix<f64>, gradient: &DynVector<f64>, mu: f64) -> Result<DynVector<f64>> {
+fn projected_gradient_norm(gradient: &DynVector<f64>, bound: Option<(usize, f64)>) -> f64 {
+    if let Some((k, 0.)) = bound
+        && gradient[k] > 0.
+    {
+        return gradient
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k)
+            .map(|(_, v)| v * v)
+            .sum::<f64>()
+            .sqrt();
+    }
+    gradient.norm()
+}
+
+fn damped_step(
+    j: &DynMatrix<f64>,
+    gradient: &DynVector<f64>,
+    mu: f64,
+    bound: Option<(usize, f64)>,
+) -> Result<(DynVector<f64>, Option<usize>)> {
     let mut normal = j.transpose() * j;
-    let mut negative = DynVector::zeros(gradient.len());
+    let mut rhs = DynVector::zeros(gradient.len());
     for k in 0..gradient.len() {
         normal[(k, k)] += mu;
-        negative[k] = -gradient[k];
+        rhs[k] = -gradient[k];
     }
+    let step = solve_normal(&normal, &rhs)?;
+    let Some((k, lower)) = bound else {
+        return Ok((step, None));
+    };
+    if step[k] > lower {
+        return Ok((step, None));
+    }
+    // The one constrained coordinate is active. Eliminate it and solve the
+    // same damped least-squares subproblem for the remaining coordinates.
+    for i in 0..rhs.len() {
+        rhs[i] -= normal[(i, k)] * lower;
+        normal[(i, k)] = 0.;
+        normal[(k, i)] = 0.;
+    }
+    normal[(k, k)] = 1.;
+    rhs[k] = lower;
+    Ok((solve_normal(&normal, &rhs)?, Some(k)))
+}
+
+fn solve_normal(normal: &DynMatrix<f64>, rhs: &DynVector<f64>) -> Result<DynVector<f64>> {
     require_finite(normal.as_slice())?;
+    require_finite(rhs.as_slice())?;
     let step = match normal.cholesky() {
-        Ok(factor) => factor.solve(&negative),
-        Err(_) => normal
-            .lu()
-            .map_err(|_| KernelError::Singular)?
-            .solve(&negative),
+        Ok(factor) => factor.solve(rhs),
+        Err(_) => normal.lu().map_err(|_| KernelError::Singular)?.solve(rhs),
     };
     require_finite(step.as_slice())?;
     require_finite(&[step.norm()])?;
@@ -435,31 +491,30 @@ mod tests {
     }
 
     #[test]
-    fn negative_drag_trials_never_reach_the_evaluator() {
-        let mut seen = Vec::new();
+    fn active_drag_bound_preserves_coupled_orbit_corrections() {
         let mut guess = DynVector::zeros(7);
         guess[6] = 0.01;
-        let settings = LmSettings {
-            max_iter: 20,
-            grad_tol: 0.0,
-            x_tol: 0.0,
-            f_tol: 0.0,
-            ..LmSettings::default()
-        };
-        let result = run_lm(7, &guess, None, &settings, |x, output| {
-            seen.push(x[6]);
-            output.resize(1, 7)?;
-            output.residual[0] = x[6] + 1.0;
-            output.jacobian.as_mut_slice().fill(0.0);
-            output.jacobian[(0, 6)] = 1.0;
-            Ok(())
-        });
-        assert!(matches!(
-            result,
-            Err(FitError::Solver(OptimError::MaxIterations))
-        ));
-        assert!(seen.iter().all(|drag| *drag >= 0.0));
-        assert!(seen.len() < settings.max_iter + 1);
+        let result = run_lm(
+            7,
+            &guess,
+            Some(&[1.; 7]),
+            &LmSettings::default(),
+            |x, out| {
+                assert!(x[6] >= 0.);
+                out.resize(7, 7)?;
+                for i in 0..7 {
+                    out.residual[i] = x[i];
+                    out.jacobian[(i, i)] = 1.;
+                }
+                out.residual[0] += x[6] - 5.;
+                out.jacobian[(0, 6)] = 1.;
+                out.residual[6] += 1.;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!((result.parameters[0] - 5.).abs() < 1e-6);
+        assert_eq!(result.parameters[6], 0.);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Python adapters; numerical algorithms remain in the independent Rust core.
 #![forbid(unsafe_code)]
 
+mod calibration;
 mod common;
 mod config;
 mod gnss;
@@ -33,6 +34,7 @@ fn register_types(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn register_functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    calibration::register(module)?;
     module.add_function(wrap_pyfunction!(mee::fit_mee_sgp4, module)?)?;
     module.add_function(wrap_pyfunction!(mee::omm_to_tle, module)?)?;
     module.add_function(wrap_pyfunction!(tca::fit_tle_correction, module)?)?;

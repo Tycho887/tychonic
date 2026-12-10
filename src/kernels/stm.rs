@@ -1,7 +1,7 @@
 //! Dense state-transition sampling and optional constant-drag sensitivities.
 use super::*;
 use satkit::{
-    Frame, Instant, TLE, frametransform,
+    Duration, Frame, Instant, TLE, frametransform,
     orbitprop::{self, CovState, Integrator, PropSettings, SatPropertiesSimple, TideModel},
     sgp4::{SGP4Error, SGP4Source, sgp4},
 };
@@ -247,7 +247,7 @@ pub fn propagate_state(
             "drag and SRP susceptibilities must be finite and nonnegative",
         ));
     }
-    let out = orbitprop::propagate(x, from, to, settings, Some(props))?.state_end;
+    let out = endpoint(x, from, to, settings, props)?;
     check_state(&out)?;
     Ok(out)
 }
@@ -267,7 +267,7 @@ pub fn propagate_with_stm(
     check_drag_value(cda_over_m)?;
     let cov = cov_state(x);
     let props = SatPropertiesSimple::new(cda_over_m, 0.0);
-    let out = orbitprop::propagate(&cov, from, to, settings, Some(&props))?.state_end;
+    let out = endpoint(&cov, from, to, settings, &props)?;
     let state = out.block::<6, 1>(0, 0);
     let stm = out.block::<6, 6>(0, 1);
     check_state(&state)?;
@@ -275,6 +275,20 @@ pub fn propagate_with_stm(
         return Err(KernelError::Numerical("non-finite propagated STM"));
     }
     Ok((state, stm))
+}
+
+// Endpoint callers never consume the dense interpolant.
+#[allow(clippy::disallowed_methods)]
+fn endpoint<const C: usize>(
+    x: &Matrix<f64, 6, C>,
+    from: &Instant,
+    to: &Instant,
+    settings: &PropSettings,
+    props: &SatPropertiesSimple,
+) -> Result<Matrix<f64, 6, C>> {
+    let mut settings = settings.clone();
+    settings.enable_interp = false;
+    Ok(orbitprop::propagate(x, from, to, &settings, Some(props))?.state_end)
 }
 
 fn cov_state(x: &V6) -> CovState {
@@ -432,10 +446,19 @@ pub struct SensitivityRow<'a> {
     pub state_dcd: Option<&'a V6>,
 }
 
-/// Evaluate one or two complete arcs with dense output, then sample in the
-/// caller's order. Supports unsorted, duplicate, forward and backward epochs.
-// External API boundary: Satkit requires an owned settings/TLE copy.
-#[allow(clippy::disallowed_methods)]
+// RKV98 stores 21 stage matrices per accepted step. For a 6x7 STM
+// this limits their payload to 27.6 MiB per live segment.
+const SEGMENT_STEP_LIMIT: usize = 4096;
+
+fn dense_window_seconds(integrator: Integrator) -> f64 {
+    // At the OD tolerances a normal LEO day takes ~13,000 RKTS54 steps
+    // or ~5,700 RKV65 steps. Drop their dense history more frequently.
+    match integrator {
+        Integrator::RKTS54 | Integrator::RKV65 => 3600.,
+        _ => 86400.,
+    }
+}
+
 fn sample_arc<const C: usize>(
     x: &Matrix<f64, 6, C>,
     epoch: &Instant,
@@ -445,31 +468,69 @@ fn sample_arc<const C: usize>(
 ) -> Result<Vec<Matrix<f64, 6, C>>> {
     check_epochs(epoch, times)?;
     let mut samples = vec![*x; times.len()];
-    for forward in [false, true] {
-        let end = times
-            .iter()
-            .copied()
-            .filter(|t| if forward { *t > *epoch } else { *t < *epoch })
-            .reduce(|a, b| if forward { a.max(b) } else { a.min(b) });
-        if let Some(end) = end {
-            let mut dense_settings = settings.clone();
-            dense_settings.enable_interp = true;
-            if dense_settings.integrator == Integrator::RKV98NoInterp {
-                dense_settings.integrator = Integrator::RKV98;
-            }
-            let arc = orbitprop::propagate(x, epoch, &end, &dense_settings, Some(props))?;
-            for (i, t) in times.iter().enumerate() {
-                if if forward { *t > *epoch } else { *t < *epoch } {
-                    samples[i] = if *t == end {
-                        arc.state_end
-                    } else {
-                        arc.interp(t)?
-                    };
-                }
-            }
-        }
+    let mut indices: Vec<_> = (0..times.len()).filter(|&i| times[i] != *epoch).collect();
+    indices.sort_unstable_by_key(|&i| times[i]);
+    let split = indices.partition_point(|&i| times[i] < *epoch);
+    let (past, future) = indices.split_at_mut(split);
+    past.reverse();
+    for order in [past, future] {
+        sample_direction(*x, *epoch, times, order, settings, props, &mut samples)?;
     }
     Ok(samples)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn sample_direction<const C: usize>(
+    mut state: Matrix<f64, 6, C>,
+    mut begin: Instant,
+    times: &[Instant],
+    mut order: &[usize],
+    settings: &PropSettings,
+    props: &SatPropertiesSimple,
+    samples: &mut [Matrix<f64, 6, C>],
+) -> Result<()> {
+    let Some(&last) = order.last() else {
+        return Ok(());
+    };
+    let finish = times[last];
+    let mut segment = settings.clone();
+    segment.enable_interp = true;
+    if segment.integrator == Integrator::RKV98NoInterp {
+        segment.integrator = Integrator::RKV98;
+    }
+    let window = dense_window_seconds(segment.integrator);
+    let mut remaining = settings.max_steps;
+    while begin != finish {
+        let delta = (finish - begin).as_seconds();
+        let end = if delta.abs() <= window {
+            finish
+        } else {
+            begin + Duration::from_seconds(window.copysign(delta))
+        };
+        if remaining == 0 {
+            return Err(
+                orbitprop::Error::OdeError(numeris::ode::OdeError::MaxStepsExceeded).into(),
+            );
+        }
+        segment.max_steps = remaining.min(SEGMENT_STEP_LIMIT);
+        let arc = orbitprop::propagate(&state, &begin, &end, &segment, Some(props))?;
+        let span = begin.min(end)..=begin.max(end);
+        let count = order.partition_point(|&i| span.contains(&times[i]));
+        for &i in &order[..count] {
+            samples[i] = if times[i] == end {
+                arc.state_end
+            } else {
+                arc.interp(&times[i])?
+            };
+        }
+        order = &order[count..];
+        remaining -= arc.accepted_steps as usize + arc.rejected_steps as usize;
+        // Carry the entire augmented state, including Phi relative to the original epoch.
+        state = arc.state_end;
+        segment.initial_step_secs = Some(arc.next_step_secs);
+        begin = end;
+    }
+    Ok(())
 }
 
 /// State-only dense sampling for the seed-orbit closest-approach search.

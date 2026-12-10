@@ -1,4 +1,4 @@
-//! Rust interior-point batch fitting for seven-dimensional state and drag.
+//! Rust interior-point batch fitting for Cartesian state and optional drag.
 use super::{
     ConstrainedRangeRateProblem, ContactPointing, DEFAULT_SCALES, Loss, SolveStatus,
     initialization,
@@ -35,6 +35,7 @@ impl Default for FitOptions {
 
 #[derive(Debug)]
 pub struct ConstrainedFit {
+    /// Physical state followed by the fitted or configured fixed drag coefficient.
     pub parameters: V7,
     pub biases: BTreeMap<ContactId, f64>,
     pub rss: f64,
@@ -135,7 +136,7 @@ impl<'a> Adapter<'a> {
             value,
             evaluations,
         } = start;
-        let mut coordinates = initial.to_vec();
+        let mut coordinates = initial[..model.orbit_columns()].to_vec();
         coordinates.extend_from_slice(&value.offsets);
         let cache = Cache {
             point: Some((initial, value)),
@@ -154,13 +155,13 @@ impl<'a> Adapter<'a> {
 
     fn scaled_gradient(&self, physical: &[f64; 7], out: &mut [f64]) {
         let scaled = self.basis.transpose() * V7::from_slice(physical);
-        out.copy_from_slice(scaled.as_slice());
+        out.copy_from_slice(&scaled.as_slice()[..out.len()]);
     }
 
     fn physical(&self, x: &[f64; 7]) -> V7 {
         let seed = &self.origin;
         let mut result = seed + self.basis * V7::from_slice(x);
-        if x[6] == -seed[6] / self.basis[(6, 6)] {
+        if self.model.orbit_columns() == 7 && x[6] == -seed[6] / self.basis[(6, 6)] {
             result[6] = 0.;
         }
         result
@@ -188,14 +189,13 @@ impl<'a> Adapter<'a> {
     }
 
     fn read(&self, x: &[f64], write: impl FnOnce(&FitPoint)) -> bool {
-        let Some((key, offsets)) = x.split_first_chunk::<7>() else {
-            return false;
-        };
         if x.len() != self.initial.len() {
             return false;
         }
+        let (orbit, offsets) = x.split_at(self.model.orbit_columns());
+        let key = orbit_key(orbit);
         let mut cache = self.cache.take();
-        cache.error = self.refresh(&mut cache, key, offsets).err();
+        cache.error = self.refresh(&mut cache, &key, offsets).err();
         if cache.error.is_some() {
             cache.point = None;
         }
@@ -207,6 +207,14 @@ impl<'a> Adapter<'a> {
         valid
     }
 }
+// Physical derivatives retain their public seven-slot representation. Fixed
+// drag has no solver coordinate, derivative, bound or finite-difference arc.
+fn orbit_key(coordinates: &[f64]) -> [f64; 7] {
+    let mut key = [0.; 7];
+    key[..coordinates.len()].copy_from_slice(coordinates);
+    key
+}
+
 impl NlpProblem for Adapter<'_> {
     fn num_variables(&self) -> usize {
         self.initial.len()
@@ -217,7 +225,9 @@ impl NlpProblem for Adapter<'_> {
     fn bounds(&self, lower: &mut [f64], upper: &mut [f64]) {
         lower.fill(f64::NEG_INFINITY);
         upper.fill(f64::INFINITY);
-        lower[6] = -self.origin[6] / self.basis[(6, 6)];
+        if self.model.orbit_columns() == 7 {
+            lower[6] = -self.origin[6] / self.basis[(6, 6)];
+        }
     }
     fn constraint_bounds(&self, lower: &mut [f64], upper: &mut [f64]) {
         lower.fill(f64::NEG_INFINITY);
@@ -231,8 +241,9 @@ impl NlpProblem for Adapter<'_> {
     }
     fn gradient(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
         self.read(x, |v| {
-            self.scaled_gradient(&v.objective.orbit_gradient, &mut out[..7]);
-            out[7..].copy_from_slice(&v.objective.bias_gradient);
+            let (orbit, biases) = out.split_at_mut(self.model.orbit_columns());
+            self.scaled_gradient(&v.objective.orbit_gradient, orbit);
+            biases.copy_from_slice(&v.objective.bias_gradient);
         }) && out.iter().all(|v| v.is_finite())
     }
     fn constraints(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
@@ -240,15 +251,13 @@ impl NlpProblem for Adapter<'_> {
     }
     fn jacobian_structure(&self) -> (Vec<usize>, Vec<usize>) {
         (0..self.num_constraints())
-            .flat_map(|row| (0..7).map(move |k| (row, k)))
+            .flat_map(|row| (0..self.model.orbit_columns()).map(move |k| (row, k)))
             .unzip()
     }
     fn jacobian_values(&self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
         self.read(x, |v| {
             for (row, jac) in out
-                .as_chunks_mut::<7>()
-                .0
-                .iter_mut()
+                .chunks_exact_mut(self.model.orbit_columns())
                 .zip(&v.orbit.pointing.cone_jacobian)
             {
                 self.scaled_gradient(jac, row);
@@ -304,8 +313,8 @@ pub fn fit_constrained_range_rate(
             .map(FitError::from)
             .unwrap_or_else(failure));
     }
-    let key = result.x.first_chunk::<7>().ok_or_else(failure)?;
-    let parameters = adapter.physical(key);
+    let orbit = result.x.get(..model.orbit_columns()).ok_or_else(failure)?;
+    let parameters = adapter.physical(&orbit_key(orbit));
     let valid = adapter.read(&result.x, |_| {});
     let cache = adapter.cache.into_inner();
     let (_, evaluation) = cache

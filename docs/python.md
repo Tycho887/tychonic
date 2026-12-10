@@ -43,7 +43,7 @@ Cartesian input accepts metres and metres per second.
   Supported combinations start with Doppler, optionally add phase, and can then
   add differential Doppler. The three-channel model shares antenna-1 noise
   between Doppler and differential Doppler. Returned drift follows input row order.
-- `ConstrainedFit` fits seven orbital parameters and contact biases using hard
+- `ConstrainedFit` fits six Cartesian coordinates, optional drag and contact biases using hard
   pointing cones. It accepts per-row rate uncertainty. Its result includes the
   worst retained cone violation and has no covariance.
 
@@ -91,4 +91,5 @@ The private extension depends on the root `tychonic` crate and has its own
 Cargo workspace and lockfile in `python/`. From the
 repository root, run `maturin build --release --locked` or `maturin sdist`.
 Install the wheel into a fresh environment and run `pytest -q python/tests`
-with both optional extras installed. Python release tags use `python-v<VERSION>`.
+with the `test`, `polars`, `tdm`, and `calibration` extras installed.
+Python release tags use `python-v<VERSION>`.

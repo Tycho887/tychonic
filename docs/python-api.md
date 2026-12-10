@@ -135,10 +135,33 @@ Pass a single product name or a sequence to either export method. Products with 
 tc.ForceModel(*, gravity_model="EGM2008", gravity_degree=4, gravity_order=4,
               sun_gravity=True, moon_gravity=True, use_space_weather=True,
               fixed_drag_m2_kg=0.0, integrator=None, abs_tolerance=1e-10,
-              rel_tolerance=1e-13)
+              rel_tolerance=1e-13, regime=None, arc_min_altitude_m=None)
 ```
 
 Pass a force model to a fit, EKF factory, or Cartesian arc export. `gravity_model` selects the geopotential and `gravity_degree` and `gravity_order` truncate its harmonics. The next three switches control solar gravity, lunar gravity, and space-weather inputs to the atmosphere. `fixed_drag_m2_kg` is the drag coefficient times area divided by mass. `integrator` selects a Satkit integration method (`None` uses the native OD default). `abs_tolerance` and `rel_tolerance` control integration error. For model and integrator names, see [PropagationSettings](python-low-level.md#propagationsettings-and-propagationconfig).
+
+### Force selection for a tracking arc
+
+Use the same force model for fitting, output-epoch transport and forecasting.
+
+| Arc | Force choice and physical justification |
+| --- | --- |
+| LEO | Supply the spacecraft's effective `Cd A/m` in m²/kg and use weather appropriate to the epochs. Atmospheric density and the resulting along-track acceleration vary across revolutions. Estimate a single coefficient across contacts when the arc resolves it. For a short or weak arc, hold the spacecraft coefficient fixed. Both choices carry drag through the gaps between contacts. |
+| MEO | A high-perigee coast can omit the atmospheric term and its fit parameter. Retain Earth harmonics and Sun and Moon gravity. Check eccentric transfer perigees as well as the observation altitudes. |
+| GEO | A high-altitude coast uses six state parameters. Retain Earth's longitude-dependent gravity terms and lunisolar gravity. Check station-keeping manoeuvres and the spacecraft's solar radiation pressure sensitivity before applying a coast forecast. |
+| Cislunar | Declare the minimum geocentric altitude for the actual coast and forecast. An outbound leg entirely above the atmosphere can omit drag. Earth departure or return through the atmosphere needs a spacecraft coefficient. The GMAT case covers an outbound Earth-centred coast before lunar periapsis. Lunar-orbit and close-flyby applications need separate lunar gravity and frame validation. |
+
+`arc_min_altitude_m` is a caller-supplied conservative lower bound on geocentric radius minus the WGS84 equatorial radius over **the entire fit and forecast**, including unobserved intervals. Obtain it from a reference ephemeris or mission envelope and revisit it on extending the forecast or crossing a manoeuvre. Satkit's NRLMSISE-00 implementation applies drag below 1,000 km on this scale and for `Cd A/m > 1e-6`. The MEO, GEO and cislunar configurations require the bound. Below that cutoff they require an active spacecraft coefficient. This cutoff describes the implemented atmosphere's domain. The physical significance of upper-atmosphere drag for a particular area-to-mass ratio and duration still needs assessment.
+
+```python
+leo = tc.ForceModel(regime="leo", fixed_drag_m2_kg=0.022)
+fixed_leo = tc.ConstrainedFit(full_fov_rad=fov, fit_drag=False)
+fitted_leo = tc.CalibratedLM(fit_drag=True)
+geo = tc.ForceModel(regime="geo", arc_min_altitude_m=35_000_000)
+geo_fit = tc.ConstrainedFit(full_fov_rad=fov)
+```
+
+Record the force configuration, spacecraft properties, weather source and coverage, and the interval used to derive the altitude bound with each qualification run. All four models default to EGM2008 4×4 with Sun and Moon gravity. The GMAT comparison selects JGM3 4×4 to match its reference. Gravity truncation, atmosphere and weather errors, manoeuvres, and SRP can each consume the 1–10 m error budget. The STM fit currently excludes SRP, tides and relativity. Assess those omissions over the delivery horizon with spacecraft area, mass, attitude, eclipse history and operational ephemerides. On weak Doppler geometries, independent range or a calibrated prior can also be necessary. [GMAT validation](gmat-validation.md)
 
 ### Priors and TLE initialization
 
@@ -195,6 +218,45 @@ At reading time `t`, the offset is `offset + rate * (t - t0)`, with time measure
 The two-state UKF uses a constant offset and receiver bias, with a 2×2 covariance in that order. It accepts two-state seeds. Both kinds of corrections export by shifting the reference TLE's element epoch and retaining its mean elements. The default export evaluates the offset at `correction.epoch`. Supply `at=` to evaluate it for a different handoff time. The offset rate, receiver bias and covariance stay on the correction object.
 
 ## Fit observations
+
+### Calibrate Doppler against a reference orbit
+
+Install the optional `tychonic[calibration]` extra to use the SciPy fit. Supply
+Doppler from one spacecraft and receiver/RF stream across contacts. The
+`carrier_hz` on each Doppler batch must equal the nominal frequency subtracted
+from the recorded signal to form `doppler_hz`. Joint batches contribute only
+their Doppler column. Select the observations to include before fitting.
+
+```python
+from tychonic import EstimateArc, fit_doppler_calibration
+
+reference = EstimateArc.from_oem("smoothed-gnss.oem")
+fit = fit_doppler_calibration(tracking, reference, lag_bounds_s=(-5.0, 5.0))
+print(fit.center_frequency_hz, fit.timestamp_correction_s, fit.sigma_hz)
+print(fit.bias_by_contact_hz)
+```
+
+An `EstimateArc` must cover all epochs shifted by the full range of lag bounds.
+A two-line TLE tuple is propagated with SGP4. A `StateEstimate` requires an
+explicit `force_model` for Cartesian propagation. The correction adds to each
+recorded timestamp and applies to the spacecraft and station geometry together.
+The reference orbit is held fixed. With a TLE, the estimates can absorb its
+timing and velocity errors, so prefer an independently smoothed GNSS arc for
+equipment calibration.
+
+The shared center frequency scales the changing Doppler within each pass.
+Each contact UUID gets its own constant bias. The fit uses a shared independent
+Gaussian noise level estimated from the residuals, regardless of the input
+covariance. Check `at_lag_bound` and `frequency_lag_covariance` before using
+the corrections. The covariance has axes Hz and seconds and is available for
+interior lag estimates. The result includes the log likelihood and observed
+minus predicted residuals in Doppler-bearing batch and row order.
+
+For a historical Doppler-only batch, add `timestamp_correction_s` to its
+timestamps and set its carrier to `center_frequency_hz`. Subtract both
+`center_frequency_hz - nominal_carrier_hz` and the contact's fitted bias from
+its recorded Doppler. Use `sigma_hz` when calling `TrackingData.add_doppler`
+with the corrected samples. A new contact has its own receiver bias.
 
 ### Fit SGP4 mean elements with Doppler and angles
 
@@ -272,7 +334,7 @@ tc.PassiveRFFit(*, max_iterations=None, frequency_offset_hz, phase_offset_rad,
                 drift_correlation_s, drift_sigma_rad, fit_drag=False,
                 phase_baseline_sigma_m=None, differential_baseline_sigma_m=None)
 tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3,
-                  loss="l2", f_scale=1.0)
+                  loss="l2", f_scale=1.0, fit_drag=None)
 ```
 
 `OptimizerProfile` is the settings base. Select a concrete profile for `ODProblem`. Each accepts an iteration limit (`None` uses the solver default). Where present, `fit_drag` adds drag to the fitted parameters. Its initial value comes from the guess or the force model's fixed drag.
@@ -282,7 +344,9 @@ tc.ConstrainedFit(*, max_iterations=None, full_fov_rad, pointings_per_contact=3,
 | `CalibratedLM` | Fit measurements with full calibrated covariance. `covariance=True` requests absolute state covariance, or posterior covariance with a weighted prior. Set it to `False` for a point fit. Optional gradient, parameter-step, and cost tolerances override native stopping criteria. |
 | `ContactBiasFit` | Fit the orbit and one Doppler bias per contact. Supply a single carrier per contact, optional per-epoch Doppler sigmas, and independent, constant azimuth and elevation sigmas. L2 returns residual-scaled Schur covariance. Huber and Cauchy return a point estimate with quadratic soft pointing. |
 | `PassiveRFFit` | Fit Doppler with optional continuous phase, and optionally differential Doppler alongside phase. Supply a diagonal weighted orbit prior, Gaussian priors on frequency (Hz) and phase (rad) offsets, and the correlation time (s) and stationary sigma (rad) of the phase drift. Optional baseline sigmas are three ENU standard deviations in metres for fitting the corresponding baseline corrections. Batches share the carrier, channels, and measurement covariance. In the three-channel case Doppler and differential Doppler share the antenna-1 noise. |
-| `ConstrainedFit` | Fit orbit, drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
+| `ConstrainedFit` | Fit orbit, optional drag, and contact biases under hard pointing cones. `full_fov_rad` is the full angular width. `pointings_per_contact` selects a count near closest approach or `"all"`. Each Doppler row can have its own sigma. The result is a point estimate. |
+
+For `ConstrainedFit`, `fit_drag=None` selects a state-only solve when the named regime omits drag and a state-and-drag solve otherwise. Setting `fit_drag=False` uses the force model's fixed coefficient in both the fit and subsequent propagation. A fixed coefficient has no covariance axis. For named regimes, calibrated and quadratic contact LM tracking fits use a relative cost tolerance of `1e-8` unless explicitly overridden. This tolerance controls convergence in whitened measurement space. Assess metre accuracy against a reference ephemeris.
 
 Python 0.2.6rc1 adds the `loss` and `f_scale` options to `ConstrainedFit`.
 For example, `tc.ConstrainedFit(full_fov_rad=0.001, loss="huber", f_scale=2.0)`

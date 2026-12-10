@@ -425,6 +425,23 @@ def contact_reference():
     return data, seed, np.array(reference["biases"]) * (-carrier / 299792458)
 
 
+def test_regime_drag_uses_full_arc_altitude():
+    with pytest.raises(ValueError, match="active Cd A/m"):
+        tc.ForceModel(regime="leo")
+    with pytest.raises(ValueError, match="arc_min_altitude_m"):
+        tc.ForceModel(regime="geo")
+    for regime in ("meo", "geo", "cislunar"):
+        with pytest.raises(ValueError, match="active Cd A/m"):
+            tc.ForceModel(regime=regime, arc_min_altitude_m=400_000)
+        crossing = tc.ForceModel(
+            regime=regime, arc_min_altitude_m=400_000, fixed_drag_m2_kg=0.022
+        )
+        crossing._config("2024-01-01T00:00:00Z", True)
+        coast = tc.ForceModel(regime=regime, arc_min_altitude_m=10_000_000)
+        with pytest.raises(ValueError, match="no drag parameter"):
+            coast._config("2024-01-01T00:00:00Z", True)
+
+
 def test_doppler_bias_and_constrained_profiles(contact_reference):
     data, seed, expected_bias = contact_reference
     for profile in (tc.ContactBiasFit(), tc.ConstrainedFit(full_fov_rad=0.0003)):
@@ -440,6 +457,27 @@ def test_doppler_bias_and_constrained_profiles(contact_reference):
             assert fit.estimate.covariance is None
             assert fit.max_pointing_violation_rad <= 1e-8
             assert fit.objective_cost == fit.whitened_rss / 2
+
+
+def test_fixed_leo_drag_is_carried_into_output_and_forecast(contact_reference):
+    data, seed, _ = contact_reference
+    forces = replace(FORCES, regime="leo", fixed_drag_m2_kg=seed.drag_m2_kg)
+    problem = tc.ODProblem(
+        data,
+        initial_guess=seed,
+        force_model=forces,
+        profile=tc.ConstrainedFit(full_fov_rad=0.0003, fit_drag=False),
+    )
+    fit = problem.solve()
+    estimate = fit.estimate
+    assert estimate.drag_m2_kg is None
+    end = (datetime.fromisoformat(seed.epoch) + timedelta(hours=12)).isoformat()
+    predicted = estimate.to_arc([end], force_model=forces).states_si[0]
+    transported = problem.solve(output_epoch=end).estimate
+    np.testing.assert_allclose(transported.position_m, predicted[:3], atol=0.01, rtol=0)
+    other = replace(forces, fixed_drag_m2_kg=2 * forces.fixed_drag_m2_kg)
+    altered = estimate.to_arc([end], force_model=other).states_si[0]
+    assert np.linalg.norm(predicted[:3] - altered[:3]) > 1
 
 
 def test_contact_numerical_failure_is_a_public_fit_error(
@@ -469,7 +507,10 @@ def test_contact_numerical_failure_is_a_public_fit_error(
     ("loss", "expected_cost"),
     [("l2", 400.0), ("huber", 76.0), ("cauchy", 4.0 * np.log1p(100.0))],
 )
-def test_constrained_pair_of_opposite_outliers(contact_reference, loss, expected_cost):
+@pytest.mark.parametrize("fit_drag", [True, False])
+def test_constrained_pair_of_opposite_outliers(
+    contact_reference, loss, expected_cost, fit_drag
+):
     data, seed, expected_bias = contact_reference
     batch = data.batches[0]
     samples = replace(batch.samples, epochs=[batch.samples.epochs[0]] * 2)
@@ -481,10 +522,14 @@ def test_constrained_pair_of_opposite_outliers(contact_reference, loss, expected
             covariance=np.array([[sigma_hz**2]]),
         )
     )
-    profile = tc.ConstrainedFit(full_fov_rad=0.0003, loss=loss, f_scale=2.0)
+    profile = tc.ConstrainedFit(
+        full_fov_rad=0.0003, loss=loss, f_scale=2.0, fit_drag=fit_drag
+    )
+    forces = replace(FORCES, regime="leo", fixed_drag_m2_kg=seed.drag_m2_kg)
     fit = tc.ODProblem(
-        data, initial_guess=seed, force_model=FORCES, profile=profile
+        data, initial_guess=seed, force_model=forces, profile=profile
     ).solve()
+    assert (fit.estimate.drag_m2_kg is not None) == fit_drag
     assert fit.objective_cost == pytest.approx(expected_cost, abs=1e-4)
     assert fit.whitened_rss == pytest.approx(800.0, abs=1e-4)
     actual = [fit.contact_bias_hz[UUID(int=i)] for i in range(3)]

@@ -1,0 +1,70 @@
+{
+  "cislunar": {
+    "conventions_sha256": "ddef0c4bd2eaf25db8f83baec246b280790c653bae5eb15e3650e2d7db02133b",
+    "gmat_files": {
+      "bin/GmatConsole-R2025a": "0f2bd2c18afcfcfca6a6af805950d79af99fa586985971e73be99ff633fcc693",
+      "bin/libGmatBase.so.R2025a": "bc4ad976fd6056564d600319d342f734091ed53abc5d5f13673ab28931eae2cd",
+      "data/gravity/earth/JGM3.cof": "299b9ca1d8e8f1600fe7d4f341793f060724f6cbc4db969a39020b4ba3d5b379",
+      "data/icrf/ICRF_Table.txt": "8b1f3659c7b47e62f9b9e47947ec06840d4a2d850cfea9825d0275b639c7ce51",
+      "data/planetary_coeff/eopc04_08.62-now": "a1a631b09157c22fbbf025ac0039be33d78909edc44b45159e7d8f6a39eea4f6",
+      "data/planetary_ephem/de/leDE1941.405": "f8695149bc54be449788f4d6007d1f6a7053f5be16eae60229dc89c661f6fe4d",
+      "data/time/tai-utc.dat": "3524e1ae34d67e858873a89e59983bbc5bd100221da898e796c1b36036a310c3"
+    },
+    "gmat_release": "R2025a",
+    "maximum_sampled_speed_m_s": 3359.5852315202005,
+    "minimum_sampled_altitude_m": 53621863.000554614,
+    "orientation_max_arcsec": 0.0007174283404381841,
+    "script_sha256": "f94e2eb3bc88236aa0507dcee5a6836316170f8c1cf5dc6b295f036dad060efa"
+  },
+  "geo": {
+    "conventions_sha256": "4ce19d520c403194daa92caa7bf2e53da6fc7ba11e6c274adfe407217c1f6424",
+    "gmat_files": {
+      "bin/GmatConsole-R2025a": "0f2bd2c18afcfcfca6a6af805950d79af99fa586985971e73be99ff633fcc693",
+      "bin/libGmatBase.so.R2025a": "bc4ad976fd6056564d600319d342f734091ed53abc5d5f13673ab28931eae2cd",
+      "data/gravity/earth/JGM3.cof": "299b9ca1d8e8f1600fe7d4f341793f060724f6cbc4db969a39020b4ba3d5b379",
+      "data/icrf/ICRF_Table.txt": "8b1f3659c7b47e62f9b9e47947ec06840d4a2d850cfea9825d0275b639c7ce51",
+      "data/planetary_coeff/eopc04_08.62-now": "a1a631b09157c22fbbf025ac0039be33d78909edc44b45159e7d8f6a39eea4f6",
+      "data/planetary_ephem/de/leDE1941.405": "f8695149bc54be449788f4d6007d1f6a7053f5be16eae60229dc89c661f6fe4d",
+      "data/time/tai-utc.dat": "3524e1ae34d67e858873a89e59983bbc5bd100221da898e796c1b36036a310c3"
+    },
+    "gmat_release": "R2025a",
+    "maximum_sampled_speed_m_s": 3077.8155093954156,
+    "minimum_sampled_altitude_m": 35742433.10789798,
+    "orientation_max_arcsec": 0.00027376060665286055,
+    "script_sha256": "0b5e46bc200da4b25f6ced4e260de976515ce9c6efa0ef4946179c4d510bf09d"
+  },
+  "leo": {
+    "conventions_sha256": "3d2ccaeb4d87c84d320f59f4fa770559095a0b33db00855430b89011fa688a19",
+    "gmat_files": {
+      "bin/GmatConsole-R2025a": "0f2bd2c18afcfcfca6a6af805950d79af99fa586985971e73be99ff633fcc693",
+      "bin/libGmatBase.so.R2025a": "bc4ad976fd6056564d600319d342f734091ed53abc5d5f13673ab28931eae2cd",
+      "data/gravity/earth/JGM3.cof": "299b9ca1d8e8f1600fe7d4f341793f060724f6cbc4db969a39020b4ba3d5b379",
+      "data/icrf/ICRF_Table.txt": "8b1f3659c7b47e62f9b9e47947ec06840d4a2d850cfea9825d0275b639c7ce51",
+      "data/planetary_coeff/eopc04_08.62-now": "a1a631b09157c22fbbf025ac0039be33d78909edc44b45159e7d8f6a39eea4f6",
+      "data/planetary_ephem/de/leDE1941.405": "f8695149bc54be449788f4d6007d1f6a7053f5be16eae60229dc89c661f6fe4d",
+      "data/time/tai-utc.dat": "3524e1ae34d67e858873a89e59983bbc5bd100221da898e796c1b36036a310c3"
+    },
+    "gmat_release": "R2025a",
+    "maximum_sampled_speed_m_s": 7594.974212912175,
+    "minimum_sampled_altitude_m": 542115.9377402458,
+    "orientation_max_arcsec": 0.0003814804680086132,
+    "script_sha256": "b52a0d2a5553934f1963e30b6ef8e25171e1c9313da4f4c3d7ac909a2839bd5e"
+  },
+  "meo": {
+    "conventions_sha256": "5c34ee9d0648bedc858f5f2557b95736ded64deaea6da27853b2cf55782d197c",
+    "gmat_files": {
+      "bin/GmatConsole-R2025a": "0f2bd2c18afcfcfca6a6af805950d79af99fa586985971e73be99ff633fcc693",
+      "bin/libGmatBase.so.R2025a": "bc4ad976fd6056564d600319d342f734091ed53abc5d5f13673ab28931eae2cd",
+      "data/gravity/earth/JGM3.cof": "299b9ca1d8e8f1600fe7d4f341793f060724f6cbc4db969a39020b4ba3d5b379",
+      "data/icrf/ICRF_Table.txt": "8b1f3659c7b47e62f9b9e47947ec06840d4a2d850cfea9825d0275b639c7ce51",
+      "data/planetary_coeff/eopc04_08.62-now": "a1a631b09157c22fbbf025ac0039be33d78909edc44b45159e7d8f6a39eea4f6",
+      "data/planetary_ephem/de/leDE1941.405": "f8695149bc54be449788f4d6007d1f6a7053f5be16eae60229dc89c661f6fe4d",
+      "data/time/tai-utc.dat": "3524e1ae34d67e858873a89e59983bbc5bd100221da898e796c1b36036a310c3"
+    },
+    "gmat_release": "R2025a",
+    "maximum_sampled_speed_m_s": 3912.9316758003993,
+    "minimum_sampled_altitude_m": 19916041.417888056,
+    "orientation_max_arcsec": 0.0004250714278076012,
+    "script_sha256": "e19ba349c06adf81f23354d7544c939f55e226b347d7c82e091fce5ee7284f15"
+  }
+}
